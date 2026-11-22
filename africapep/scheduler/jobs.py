@@ -40,13 +40,24 @@ def _log_job(job_name: str, started: datetime, records: int,
 
 
 def run_wikidata_scraper():
-    """Run Wikidata SPARQL scraper for all 54 African countries."""
+    """Run Wikidata SPARQL scraper for all 54 African countries.
+
+    The status written to ``scheduler_log`` says what actually happened:
+
+    - ``SUCCESS``: every country scraped, graph written, Postgres synced.
+    - ``PARTIAL``: data was written, but some countries failed or the
+      Postgres sync failed. ``error_message`` names what to re-run.
+    - ``FAILED``: nothing usable came back, or the graph write failed.
+    """
     started = datetime.now(timezone.utc)
     log.info("job_started", job="run_wikidata_scraper")
     total_records = 0
+    failed_countries: list[str] = []
 
     try:
-        from africapep.scraper.spiders.wikidata_scraper import WikidataScraper, COUNTRY_QIDS
+        # Read through the module so the catalogue of countries and the
+        # scraper class are resolved at run time, not frozen at import.
+        from africapep.scraper.spiders import wikidata_scraper
         from africapep.pipeline.normaliser import normalise_record
         from africapep.pipeline.classifier import classify_pep_tier
         from africapep.pipeline.resolver import EntityResolver
@@ -54,9 +65,9 @@ def run_wikidata_scraper():
 
         resolver = EntityResolver()
 
-        for country_code in COUNTRY_QIDS:
+        for country_code in wikidata_scraper.COUNTRY_QIDS:
             try:
-                scraper = WikidataScraper(country_code=country_code)
+                scraper = wikidata_scraper.WikidataScraper(country_code=country_code)
                 records = scraper.scrape()
                 for record in records:
                     normalised = normalise_record(record)
@@ -66,8 +77,21 @@ def run_wikidata_scraper():
                 log.info("scraper_country_done", country=country_code,
                          records=len(records))
             except Exception as e:
+                failed_countries.append(country_code)
                 log.error("scraper_country_failed", country=country_code,
                           error=str(e))
+
+        problems: list[str] = []
+        if failed_countries:
+            problems.append("countries failed: " + ", ".join(failed_countries))
+
+        if total_records == 0:
+            # Every country failing, or every country returning nothing,
+            # means the source was unreachable. Do not touch the graph.
+            problems.append("no records scraped")
+            log.error("job_failed", job="run_wikidata_scraper", problems=problems)
+            _log_job("run_wikidata_scraper", started, 0, "FAILED", "; ".join(problems))
+            return
 
         written = resolver.flush_to_neo4j(neo4j_client)
         log.info("job_finished", job="run_wikidata_scraper",
@@ -80,9 +104,14 @@ def run_wikidata_scraper():
             synced = sync_all()
             log.info("post_scrape_sync_done", synced=synced)
         except Exception as sync_err:
+            problems.append(f"post-scrape sync failed: {sync_err}")
             log.error("post_scrape_sync_failed", error=str(sync_err))
 
-        _log_job("run_wikidata_scraper", started, total_records, "SUCCESS")
+        if problems:
+            _log_job("run_wikidata_scraper", started, total_records, "PARTIAL",
+                     "; ".join(problems))
+        else:
+            _log_job("run_wikidata_scraper", started, total_records, "SUCCESS")
 
     except Exception as e:
         log.error("job_failed", job="run_wikidata_scraper", error=str(e))
