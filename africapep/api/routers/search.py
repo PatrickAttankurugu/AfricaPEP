@@ -4,8 +4,9 @@ GET /api/v1/stats — database statistics.
 
 import asyncio
 import time as _time
+from urllib.parse import urlencode
 
-from fastapi import APIRouter, Query, HTTPException, Response
+from fastapi import APIRouter, Query, HTTPException, Request, Response
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError, InterfaceError
 import structlog
@@ -14,6 +15,7 @@ from africapep.api.schemas import (
     SearchResponse, SearchResultItem, PositionResponse, StatsResponse,
     tier_to_risk_level, country_flag,
 )
+from africapep.api.limits import limiter
 from africapep.database.postgres_client import get_db
 
 log = structlog.get_logger()
@@ -33,7 +35,9 @@ def _run_search(where_clause: str, count_sql: str, fetch_sql: str, params: dict)
 
 
 @router.get("/search", response_model=SearchResponse)
+@limiter.limit("120/minute")
 async def search_peps(
+    request: Request,
     response: Response,
     q: str = Query(..., min_length=1, description="Search query"),
     country: str = Query(None, min_length=2, max_length=2),
@@ -129,28 +133,28 @@ async def search_peps(
     response.headers["X-Page"] = str(page)
     response.headers["X-Per-Page"] = str(limit)
 
-    # Build Link header
-    total_pages = (total + limit - 1) // limit  # Ceiling division
+    # Build Link header. The query string is URL-encoded: the raw value used
+    # to be pasted in, so a query containing a space, "&" or ">" produced a
+    # malformed header and links that pointed at a different search.
+    total_pages = max(1, (total + limit - 1) // limit)  # at least one page
     base_url = "/api/v1/search"
-    query_params = f"?q={q}"
+    filters = {"q": q}
     if country:
-        query_params += f"&country={country}"
+        filters["country"] = country
     if tier is not None:
-        query_params += f"&tier={tier}"
+        filters["tier"] = tier
     if active is not None:
-        query_params += f"&active={active}"
+        filters["active"] = str(active).lower()
 
-    links = []
-    # First page
-    links.append(f'<{base_url}{query_params}&page=1&limit={limit}>; rel="first"')
-    # Last page
-    links.append(f'<{base_url}{query_params}&page={total_pages}&limit={limit}>; rel="last"')
-    # Next page
+    def page_link(page_number: int, rel: str) -> str:
+        query_string = urlencode({**filters, "page": page_number, "limit": limit})
+        return f'<{base_url}?{query_string}>; rel="{rel}"'
+
+    links = [page_link(1, "first"), page_link(total_pages, "last")]
     if page < total_pages:
-        links.append(f'<{base_url}{query_params}&page={page + 1}&limit={limit}>; rel="next"')
-    # Previous page
+        links.append(page_link(page + 1, "next"))
     if page > 1:
-        links.append(f'<{base_url}{query_params}&page={page - 1}&limit={limit}>; rel="prev"')
+        links.append(page_link(page - 1, "prev"))
 
     response.headers["Link"] = ", ".join(links)
 

@@ -1,44 +1,8 @@
-"""Integration tests for API endpoints using FastAPI TestClient.
+"""API endpoint tests using FastAPI TestClient with mocked databases.
 
-These tests require database connections.
-Run with: pytest tests/test_api_integration.py -v -m integration
+These were marked ``integration`` and so never ran in CI, although they need
+no database. They use the shared ``client`` fixture from conftest.
 """
-import sys
-import pytest
-from unittest.mock import patch, MagicMock
-
-pytestmark = pytest.mark.integration
-
-
-@pytest.fixture
-def client():
-    """Create a TestClient with mocked database connections."""
-    mock_neo4j = MagicMock()
-    mock_neo4j.verify_connectivity.return_value = True
-    mock_neo4j.get_stats.return_value = {
-        "total_persons": 100, "active": 80, "sources": 50
-    }
-
-    mock_db = MagicMock()
-    mock_db.__enter__ = MagicMock(return_value=mock_db)
-    mock_db.__exit__ = MagicMock(return_value=False)
-
-    # Ensure scalar() returns an int (not MagicMock) for COUNT queries
-    mock_result = MagicMock()
-    mock_result.scalar.return_value = 0
-    mock_result.fetchall.return_value = []
-    mock_db.execute.return_value = mock_result
-
-    # Pre-populate the module in sys.modules with our mock before importing the app
-    mock_neo4j_module = MagicMock()
-    mock_neo4j_module.Neo4jClient = MagicMock(return_value=mock_neo4j)
-    mock_neo4j_module.neo4j_client = mock_neo4j
-
-    with patch.dict(sys.modules, {"africapep.database.neo4j_client": mock_neo4j_module}):
-        with patch("africapep.database.postgres_client.get_db", return_value=mock_db):
-            from fastapi.testclient import TestClient
-            from africapep.api.main import app
-            yield TestClient(app)
 
 
 class TestHealthEndpoint:
@@ -164,8 +128,15 @@ class TestAPIKeySecurity:
         resp = client.get("/api/v1/search?q=test")
         assert resp.status_code == 200
 
-    def test_api_key_rejected_when_enabled(self):
-        """When API_KEY_ENABLED=true, requests without key get 401."""
+    def test_api_key_guards_non_public_paths_only(self, client):
+        """With API_KEY_ENABLED, the public read endpoints stay open.
+
+        Every current route is on the public list (the demo frontend calls
+        them without a key), so the key only guards paths added later that
+        are not listed. This test pins that behaviour: the earlier version
+        expected /search to return 401, which has not been true since the
+        public prefixes were introduced.
+        """
         from africapep.config import settings
         original_enabled = settings.api_key_enabled
         original_key = settings.api_key
@@ -173,32 +144,16 @@ class TestAPIKeySecurity:
             settings.api_key_enabled = True
             settings.api_key = "test-secret-key"
 
-            mock_neo4j = MagicMock()
-            mock_neo4j.verify_connectivity.return_value = True
-            mock_neo4j_module = MagicMock()
-            mock_neo4j_module.neo4j_client = mock_neo4j
+            assert client.get("/api/v1/search?q=test").status_code == 200
+            assert client.get("/health").status_code == 200
 
-            mock_db = MagicMock()
-            mock_db.__enter__ = MagicMock(return_value=mock_db)
-            mock_db.__exit__ = MagicMock(return_value=False)
-            mock_result = MagicMock()
-            mock_result.scalar.return_value = 0
-            mock_result.fetchall.return_value = []
-            mock_db.execute.return_value = mock_result
+            resp = client.get("/api/v1/admin/anything")
+            assert resp.status_code == 401
+            assert resp.json()["code"] == "UNAUTHORIZED"
 
-            with patch.dict(sys.modules, {"africapep.database.neo4j_client": mock_neo4j_module}):
-                with patch("africapep.database.postgres_client.get_db", return_value=mock_db):
-                    from fastapi.testclient import TestClient
-                    from africapep.api.main import app
-                    tc = TestClient(app)
-                    # Without key -> 401
-                    resp = tc.get("/api/v1/search?q=test")
-                    assert resp.status_code == 401
-                    assert resp.json()["code"] == "UNAUTHORIZED"
-
-                    # With correct key -> 200
-                    resp = tc.get("/api/v1/search?q=test", headers={"X-API-Key": "test-secret-key"})
-                    assert resp.status_code == 200
+            resp = client.get("/api/v1/admin/anything",
+                              headers={"X-API-Key": "test-secret-key"})
+            assert resp.status_code == 404  # authenticated, route does not exist
         finally:
             settings.api_key_enabled = original_enabled
             settings.api_key = original_key

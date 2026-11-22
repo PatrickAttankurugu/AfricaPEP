@@ -1,30 +1,30 @@
 """FastAPI application entry point with production hardening."""
 import secrets
 import time
+import traceback
 
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy.exc import OperationalError, InterfaceError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 import structlog
 
+from africapep import __version__
 from africapep.config import settings
-from africapep.api.routers import screen, pep, graph, search, health, countries
+from africapep.api.limits import limiter
+from africapep.api.routers import screen, pep, graph, search, health, countries, coverage
 
 log = structlog.get_logger()
-
-# ── Rate limiter ──
-limiter = Limiter(key_func=get_remote_address)
 
 tags_metadata = [
     {"name": "Health", "description": "System health and database connectivity checks"},
     {"name": "Screening", "description": "Screen names against the PEP database using fuzzy matching"},
     {"name": "Search", "description": "Full-text search across PEP profiles with filters"},
     {"name": "Countries", "description": "List supported African countries and coverage stats"},
+    {"name": "Coverage", "description": "Per-country data quality and freshness indicators"},
     {"name": "PEP Profiles", "description": "Retrieve individual PEP profiles and details"},
     {"name": "Graph", "description": "Graph traversal for relationship exploration"},
 ]
@@ -45,7 +45,7 @@ app = FastAPI(
         "- **FATF-aligned Tiers** — Tier 1 (heads of state), Tier 2 (MPs/judges), Tier 3 (local officials)\n"
         "- **Dual Database** — Neo4j graph + PostgreSQL for fast search\n"
     ),
-    version="1.1.0",
+    version=__version__,
     docs_url=None if is_production else "/docs",
     redoc_url=None if is_production else "/redoc",
     openapi_url=None if is_production else "/openapi.json",
@@ -57,7 +57,10 @@ app = FastAPI(
 app.state.limiter = limiter
 
 # ── CORS (configurable via env) ──
-_default_origins = ["https://pep.patrickaiafrica.com"]
+# The previous default, pep.patrickaiafrica.com, lapsed in October 2026. A
+# lapsed domain can be registered by anyone, and credentialed CORS would then
+# trust whoever holds it, so it must not remain an allowed origin.
+_default_origins = ["https://africapep-frontend.vercel.app"]
 if not is_production:
     _default_origins.append("http://localhost:3000")
 
@@ -79,7 +82,14 @@ app.add_middleware(
 @app.middleware("http")
 async def request_size_limit_middleware(request: Request, call_next):
     content_length = request.headers.get("content-length")
-    if content_length and int(content_length) > settings.max_request_size:
+    try:
+        declared_size = int(content_length) if content_length else 0
+    except ValueError:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"detail": "Invalid Content-Length header.", "code": "BAD_REQUEST"},
+        )
+    if declared_size > settings.max_request_size:
         return JSONResponse(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             content={
@@ -95,7 +105,7 @@ async def request_size_limit_middleware(request: Request, call_next):
 _PUBLIC_PATHS = {"/", "/health", "/docs", "/redoc", "/openapi.json"}
 # Read-only API paths open for the public demo frontend
 _PUBLIC_API_PREFIXES = ("/api/v1/stats", "/api/v1/search", "/api/v1/pep/",
-                        "/api/v1/screen", "/api/v1/countries")
+                        "/api/v1/screen", "/api/v1/countries", "/api/v1/coverage")
 
 
 @app.middleware("http")
@@ -153,6 +163,34 @@ async def custom_rate_limit_handler(request: Request, exc: RateLimitExceeded):
     )
 
 
+# HTTPException raised by routers -> the documented {"detail", "code"} shape.
+# FastAPI's default body is {"detail": ...} with no code, so a 404 from
+# /pep/{id} did not match the error format the API guide promises.
+_STATUS_CODES = {
+    400: "BAD_REQUEST",
+    401: "UNAUTHORIZED",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    405: "METHOD_NOT_ALLOWED",
+    413: "REQUEST_TOO_LARGE",
+    429: "RATE_LIMIT_EXCEEDED",
+    500: "INTERNAL_ERROR",
+    503: "DATABASE_UNAVAILABLE",
+}
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "detail": exc.detail,
+            "code": _STATUS_CODES.get(exc.status_code, "ERROR"),
+        },
+        headers=getattr(exc, "headers", None),
+    )
+
+
 # Pydantic validation errors -> 400 (instead of default 422)
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
@@ -202,7 +240,14 @@ async def db_interface_error_handler(request: Request, exc: InterfaceError):
 # Catch-all for unhandled exceptions -> 500
 @app.exception_handler(Exception)
 async def general_exception_handler(request: Request, exc: Exception):
-    log.error("unhandled_exception", error_type=type(exc).__name__)
+    # The message and traceback go to the log, never to the client. Logging
+    # only the exception type made production 500s impossible to diagnose.
+    # A plain traceback string, not exc_info: structlog's default renderer
+    # prints local variables with rich tracebacks, which would write request
+    # data (screened names) into the log.
+    log.error("unhandled_exception", error_type=type(exc).__name__,
+              error=str(exc), path=request.url.path,
+              traceback="".join(traceback.format_exception(exc))[-4000:])
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
@@ -219,12 +264,13 @@ app.include_router(pep.router, prefix="/api/v1", tags=["PEP Profiles"])
 app.include_router(graph.router, prefix="/api/v1", tags=["Graph"])
 app.include_router(search.router, prefix="/api/v1", tags=["Search"])
 app.include_router(countries.router, prefix="/api/v1", tags=["Countries"])
+app.include_router(coverage.router, prefix="/api/v1", tags=["Coverage"])
 
 
 @app.get("/", include_in_schema=False)
 def root():
     return {
         "service": "AfricaPEP API",
-        "version": "1.1.0",
+        "version": __version__,
         "docs": "/docs",
     }
