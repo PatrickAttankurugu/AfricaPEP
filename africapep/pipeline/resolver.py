@@ -66,6 +66,8 @@ class ResolvedEntity:
     positions: list[dict]
     sources: list[dict]
     extra_fields: dict = field(default_factory=dict)
+    date_of_death: Optional[str] = None
+    wikidata_qid: str = ""
 
 
 @dataclass
@@ -97,30 +99,17 @@ class EntityResolver:
 
         Returns the entity ID (existing or new).
         """
-        # Fast-path: if same Wikidata QID already seen, merge immediately
         wikidata_qid = record.extra_fields.get("wikidata_qid", "")
+        is_current = record.extra_fields.get("is_current", True)
+        source_record = self._source_from(record)
+        position = self._position_from(record, is_current)
+
+        # Fast-path: if same Wikidata QID already seen, merge immediately
         if wikidata_qid and wikidata_qid in self._qid_to_entity:
             existing_id = self._qid_to_entity[wikidata_qid]
-            is_current = record.extra_fields.get("is_current", True)
-            source_record = {
-                "source_url": record.source_url,
-                "source_type": record.source_type,
-                "raw_text": record.raw_text[:5000],
-                "scraped_at": record.scraped_at.isoformat() if hasattr(record.scraped_at, 'isoformat') else str(record.scraped_at),
-                "country": record.country_code,
-            }
-            position = {
-                "title": record.title,
-                "institution": record.institution,
-                "branch": record.branch,
-                "country": record.country_code,
-                "is_current": is_current,
-                "start_date": record.extra_fields.get("start_date"),
-                "end_date": record.extra_fields.get("end_date"),
-            }
             self._merge_into(existing_id, record, pep_tier, source_record, position)
-            log.info("entity_merged_by_qid", entity_id=existing_id,
-                     name=record.full_name, qid=wikidata_qid)
+            log.debug("entity_merged_by_qid", entity_id=existing_id,
+                      name=record.full_name, qid=wikidata_qid)
             return existing_id
 
         block = self._block_key(record)
@@ -131,37 +120,30 @@ class EntityResolver:
 
         for existing_id in self._blocks.get(block, []):
             existing = self.entities[existing_id]
+            # Identity guard: two different Wikidata QIDs are two different
+            # people, however similar their names ("Mohammed V of Morocco" and
+            # "Mohammed VI of Morocco"). Wikidata has already deduplicated
+            # them, so a name score must never override that. Name matching is
+            # only for rows where at least one side has no QID.
+            if wikidata_qid and existing.wikidata_qid:
+                continue
             score = self._compute_score(record, existing)
 
             if score > best_score:
                 best_score = score
                 best_match_id = existing_id
 
-        is_current = record.extra_fields.get("is_current", True)
-
-        source_record = {
-            "source_url": record.source_url,
-            "source_type": record.source_type,
-            "raw_text": record.raw_text[:5000],
-            "scraped_at": record.scraped_at.isoformat() if hasattr(record.scraped_at, 'isoformat') else str(record.scraped_at),
-            "country": record.country_code,
-        }
-
-        position = {
-            "title": record.title,
-            "institution": record.institution,
-            "branch": record.branch,
-            "country": record.country_code,
-            "is_current": is_current,
-            "start_date": record.extra_fields.get("start_date"),
-            "end_date": record.extra_fields.get("end_date"),
-        }
-
         if best_match_id and self._should_auto_merge(
             record, self.entities[best_match_id]
         ):
             # Auto-merge (corroborated name match)
             self._merge_into(best_match_id, record, pep_tier, source_record, position)
+            if wikidata_qid:
+                # The matched entity came from a source without QIDs. Adopt
+                # this QID so later rows take the fast path and no other QID
+                # can be folded into the same entity.
+                self.entities[best_match_id].wikidata_qid = wikidata_qid
+                self._qid_to_entity[wikidata_qid] = best_match_id
             log.info("entity_merged", entity_id=best_match_id,
                      name=record.full_name, score=round(best_score, 3))
             return best_match_id
@@ -198,7 +180,10 @@ class EntityResolver:
             positions=[position] if record.title else [],
             sources=[source_record],
             extra_fields=record.extra_fields,
+            date_of_death=record.extra_fields.get("date_of_death") or None,
+            wikidata_qid=wikidata_qid,
         )
+        self._refresh_status(entity)
         self.entities[entity_id] = entity
 
         # Register QID mapping for fast dedup
@@ -215,6 +200,76 @@ class EntityResolver:
         self._blocks[block].append(entity_id)
 
         return entity_id
+
+    @staticmethod
+    def _source_from(record: NormalisedRecord) -> dict:
+        scraped_at = record.scraped_at
+        return {
+            "source_url": record.source_url,
+            "source_type": record.source_type,
+            "raw_text": record.raw_text[:5000],
+            "scraped_at": scraped_at.isoformat() if hasattr(scraped_at, "isoformat") else str(scraped_at),
+            "country": record.country_code,
+        }
+
+    @staticmethod
+    def _position_from(record: NormalisedRecord, is_current: bool) -> dict:
+        return {
+            "title": record.title,
+            "institution": record.institution,
+            "branch": record.branch,
+            "country": record.country_code,
+            "is_current": is_current,
+            "start_date": record.extra_fields.get("start_date"),
+            "end_date": record.extra_fields.get("end_date"),
+        }
+
+    @staticmethod
+    def _position_key(position: dict) -> tuple[str, str]:
+        """Identity of an office for one holder: title and institution.
+
+        Exact (case-insensitive) on purpose. A fuzzy title comparison treated
+        "Member of the 7th Parliament" and "Member of the 8th Parliament" as
+        one office and dropped the second.
+        """
+        return (
+            (position.get("title") or "").strip().lower(),
+            (position.get("institution") or "").strip().lower(),
+        )
+
+    @staticmethod
+    def _merge_term(existing: dict, incoming: dict) -> None:
+        """Fold a repeat term of the same office into *existing*, in place.
+
+        The graph holds one HELD_POSITION relationship per person and office,
+        so repeat terms collapse to a single term. The current term wins;
+        between two ended terms the one that ended most recently wins.
+        """
+        if existing.get("is_current"):
+            if incoming.get("is_current") and not existing.get("start_date"):
+                existing["start_date"] = incoming.get("start_date")
+            return
+        if incoming.get("is_current") or (
+            (incoming.get("end_date") or "") > (existing.get("end_date") or "")
+        ):
+            existing["is_current"] = bool(incoming.get("is_current"))
+            existing["start_date"] = incoming.get("start_date")
+            existing["end_date"] = incoming.get("end_date")
+
+    @staticmethod
+    def _refresh_status(entity: "ResolvedEntity") -> None:
+        """Derive ``is_active_pep`` from the positions actually held.
+
+        Active status used to be a sticky flag set by any current row, which
+        left people "active" with no current position. A known date of death
+        ends every position.
+        """
+        if entity.date_of_death:
+            for pos in entity.positions:
+                pos["is_current"] = False
+            entity.is_active_pep = False
+        elif entity.positions:
+            entity.is_active_pep = any(p.get("is_current") for p in entity.positions)
 
     def _should_auto_merge(
         self, record: NormalisedRecord, existing: ResolvedEntity
@@ -338,18 +393,23 @@ class EntityResolver:
         if pep_tier < entity.pep_tier:
             entity.pep_tier = pep_tier
 
-        # Update active status: active if ANY position is current
-        if position.get("is_current", False):
+        if record.extra_fields.get("date_of_death") and not entity.date_of_death:
+            entity.date_of_death = record.extra_fields["date_of_death"]
+
+        # Add the position, or fold a repeat term into the one already held.
+        if position.get("title"):
+            key = self._position_key(position)
+            held = next(
+                (p for p in entity.positions if self._position_key(p) == key), None
+            )
+            if held is None:
+                entity.positions.append(position)
+            else:
+                self._merge_term(held, position)
+        elif position.get("is_current") and not entity.positions:
             entity.is_active_pep = True
 
-        # Add position if not duplicate
-        if position.get("title"):
-            is_dup = any(
-                fuzz.ratio(position["title"], p.get("title", "")) > 90
-                for p in entity.positions
-            )
-            if not is_dup:
-                entity.positions.append(position)
+        self._refresh_status(entity)
 
         # Always add source record
         entity.sources.append(source)
@@ -436,14 +496,21 @@ class EntityResolver:
                         "code": country,
                     })
 
-            for src in entity.sources:
-                src_id = str(uuid.uuid4())
+            for src in _collapse_sources(entity.sources):
+                # Content-derived id: one provenance node per person and
+                # source URL, refreshed on every run. A random id here made
+                # MERGE behave like CREATE and minted a new node per row per
+                # run (the same bug class as #24 and #32).
+                src_id = _content_id(
+                    "source", entity.id,
+                    src.get("source_url", ""), src.get("source_type", ""),
+                )
                 source_rows.append({
                     "id": src_id,
                     "source_url": src.get("source_url", ""),
                     "source_type": src.get("source_type", ""),
-                    "scraped_at": src.get("scraped_at",
-                                          datetime.now(timezone.utc).isoformat()),
+                    "scraped_at": src.get("scraped_at")
+                    or datetime.now(timezone.utc).isoformat(),
                     "raw_text": src.get("raw_text", "")[:5000],
                     "country": src.get("country", entity.nationality),
                 })
@@ -458,31 +525,30 @@ class EntityResolver:
         org_rows = list({row["id"]: row for row in org_rows}.values())
 
         # ── Batch write all collected data ──
+        # Errors propagate. They used to be caught here and reported as zero
+        # entities written, which let the scheduler log a failed scrape as
+        # SUCCESS.
         written = len(person_rows)
-        try:
-            if person_rows:
-                client.upsert_person_batch(person_rows)
-            if position_rows:
-                client.batch_upsert_positions(position_rows)
-            if org_rows:
-                client.batch_upsert_organisations(org_rows)
-            if source_rows:
-                client.batch_create_source_records(source_rows)
+        if person_rows:
+            client.upsert_person_batch(person_rows)
+        if position_rows:
+            client.batch_upsert_positions(position_rows)
+        if org_rows:
+            client.batch_upsert_organisations(org_rows)
+        if source_rows:
+            client.batch_create_source_records(source_rows)
 
-            # Relationships (order matters: nodes must exist first)
-            if person_country_links:
-                client.batch_link_person_country(person_country_links)
-            if person_position_links:
-                client.batch_link_person_position(person_position_links)
-            if position_org_links:
-                client.batch_link_position_org(position_org_links)
-            if org_country_links:
-                client.batch_link_org_country(org_country_links)
-            if person_source_links:
-                client.batch_link_person_source(person_source_links)
-        except Exception as e:
-            log.error("batch_flush_failed", error=str(e))
-            written = 0
+        # Relationships (order matters: nodes must exist first)
+        if person_country_links:
+            client.batch_link_person_country(person_country_links)
+        if person_position_links:
+            client.batch_link_person_position(person_position_links)
+        if position_org_links:
+            client.batch_link_position_org(position_org_links)
+        if org_country_links:
+            client.batch_link_org_country(org_country_links)
+        if person_source_links:
+            client.batch_link_person_source(person_source_links)
 
         log.info("resolver_flush_complete", entities=written,
                  duplicates=len(self.duplicates))
@@ -495,6 +561,33 @@ class EntityResolver:
             "potential_duplicates": len(self.duplicates),
             "blocks": len(self._blocks),
         }
+
+
+def _collapse_sources(sources: list[dict]) -> list[dict]:
+    """One entry per (source_url, source_type), keeping the latest scrape.
+
+    A person seen in several rows of one source (one row per position) has
+    one provenance record for that source, not one per row. The distinct raw
+    snippets are kept, joined, so no evidence text is lost.
+    """
+    merged: dict[tuple[str, str], dict] = {}
+    for src in sources:
+        key = (src.get("source_url", ""), src.get("source_type", ""))
+        kept = merged.get(key)
+        if kept is None:
+            merged[key] = dict(src, _texts=[src.get("raw_text", "")])
+            continue
+        if (src.get("scraped_at") or "") > (kept.get("scraped_at") or ""):
+            kept["scraped_at"] = src.get("scraped_at")
+        text = src.get("raw_text", "")
+        if text and text not in kept["_texts"]:
+            kept["_texts"].append(text)
+    result = []
+    for kept in merged.values():
+        texts = kept.pop("_texts")
+        kept["raw_text"] = "; ".join(t for t in texts if t)[:5000]
+        result.append(kept)
+    return result
 
 
 def _infer_org_type(institution: str) -> str:

@@ -16,6 +16,14 @@ sys.modules.setdefault("africapep.database.neo4j_client", _mock_neo4j_client_mod
 from africapep.database.sync import _deterministic_id, _parse_date, sync_all  # noqa: E402
 
 
+def _person_upsert_params(db):
+    """Bound parameters of the pep_profiles upsert (not simply the last call)."""
+    for call in db.execute.call_args_list:
+        if "INSERT INTO pep_profiles" in str(call[0][0]):
+            return call[0][1]
+    raise AssertionError("no pep_profiles upsert was executed")
+
+
 class TestDeterministicId:
     def test_returns_valid_uuid(self):
         result = _deterministic_id("person-001")
@@ -93,7 +101,7 @@ class TestSyncAllMissingFields:
         mock_get_db.return_value = db
 
         assert sync_all() == 1
-        call_params = db.execute.call_args[0][1]
+        call_params = _person_upsert_params(db)
         assert call_params["full_name"] == ""
 
     @patch("africapep.database.sync.get_db")
@@ -109,7 +117,7 @@ class TestSyncAllMissingFields:
         mock_get_db.return_value = db
 
         assert sync_all() == 1
-        call_params = db.execute.call_args[0][1]
+        call_params = _person_upsert_params(db)
         assert call_params["name_variants"] == []
 
     @patch("africapep.database.sync.get_db")
@@ -125,7 +133,7 @@ class TestSyncAllMissingFields:
         mock_get_db.return_value = db
 
         assert sync_all() == 1
-        call_params = db.execute.call_args[0][1]
+        call_params = _person_upsert_params(db)
         assert call_params["dob"] is None
 
     @patch("africapep.database.sync.get_db")
@@ -145,7 +153,7 @@ class TestSyncAllMissingFields:
         mock_get_db.return_value = db
 
         assert sync_all() == 1
-        call_params = db.execute.call_args[0][1]
+        call_params = _person_upsert_params(db)
         positions = json.loads(call_params["positions"])
         assert positions == [duplicate, other]
 
@@ -166,7 +174,7 @@ class TestSyncAllMissingFields:
         mock_get_db.return_value = db
 
         assert sync_all() == 1
-        call_params = db.execute.call_args[0][1]
+        call_params = _person_upsert_params(db)
         positions = json.loads(call_params["positions"])
         assert len(positions) == 1
         assert positions[0]["title"] == "President"
@@ -187,3 +195,113 @@ class TestParseDate:
 
     def test_unrecognised_format_returns_none(self):
         assert _parse_date("not-a-date") is None
+
+
+def _db():
+    db = MagicMock()
+    db.__enter__ = MagicMock(return_value=db)
+    db.__exit__ = MagicMock(return_value=False)
+    return db
+
+
+def _source(**overrides):
+    src = {
+        "id": "src-1",
+        "source_url": "https://www.wikidata.org/wiki/Q1",
+        "source_type": "WIKIDATA",
+        "country": "GH",
+        "scraped_at": "2026-11-22T02:00:00+00:00",
+        "raw_text": "Kwame Mensah - Minister of Finance",
+    }
+    src.update(overrides)
+    return src
+
+
+def _source_statements(db):
+    """(sql, params) for every statement that touches source_records."""
+    return [
+        (str(c[0][0]), c[0][1] if len(c[0]) > 1 else None)
+        for c in db.execute.call_args_list
+        if "source_records" in str(c[0][0])
+    ]
+
+
+class TestSourceRecordSyncIsIdempotent:
+    """Re-syncing must not add a second Postgres row for the same source.
+
+    The old insert used a fresh uuid4 primary key with ON CONFLICT DO NOTHING,
+    so the conflict never fired and every sync re-inserted every source node.
+    """
+
+    @patch("africapep.database.sync.get_db")
+    @patch("africapep.database.sync.neo4j_client")
+    def test_existing_source_is_updated_not_reinserted(self, mock_neo4j, mock_get_db):
+        mock_neo4j.run.side_effect = [[], [_source()]]
+        db = _db()
+        db.execute.return_value.rowcount = 1  # the UPDATE found the row
+        mock_get_db.return_value = db
+
+        sync_all()
+
+        statements = _source_statements(db)
+        assert any(sql.lstrip().upper().startswith("UPDATE") for sql, _ in statements)
+        assert not any(sql.lstrip().upper().startswith("INSERT") for sql, _ in statements)
+
+    @patch("africapep.database.sync.get_db")
+    @patch("africapep.database.sync.neo4j_client")
+    def test_new_source_is_inserted_with_a_stable_id(self, mock_neo4j, mock_get_db):
+        ids = []
+        for _ in range(2):
+            mock_neo4j.run.side_effect = [[], [_source()]]
+            db = _db()
+            db.execute.return_value.rowcount = 0  # nothing to update yet
+            mock_get_db.return_value = db
+            sync_all()
+            inserts = [p for sql, p in _source_statements(db)
+                       if sql.lstrip().upper().startswith("INSERT")]
+            assert len(inserts) == 1
+            ids.append(inserts[0]["id"])
+        assert ids[0] == ids[1]
+
+    @patch("africapep.database.sync.get_db")
+    @patch("africapep.database.sync.neo4j_client")
+    def test_only_sources_newer_than_the_watermark_are_read(self, mock_neo4j, mock_get_db):
+        from datetime import datetime, timezone
+
+        mock_neo4j.run.side_effect = [[], []]
+        db = _db()
+        db.execute.return_value.scalar.return_value = datetime(
+            2026, 11, 15, 2, 0, tzinfo=timezone.utc)
+        mock_get_db.return_value = db
+
+        sync_all()
+
+        query, params = mock_neo4j.run.call_args_list[1][0]
+        assert "$since" in query
+        assert params == {"since": "2026-11-15T02:00:00+00:00"}
+
+    @patch("africapep.database.sync.get_db")
+    @patch("africapep.database.sync.neo4j_client")
+    def test_first_sync_reads_every_source(self, mock_neo4j, mock_get_db):
+        mock_neo4j.run.side_effect = [[], []]
+        db = _db()
+        db.execute.return_value.scalar.return_value = None
+        mock_get_db.return_value = db
+
+        sync_all()
+
+        assert "$since" not in mock_neo4j.run.call_args_list[1][0][0]
+
+    @patch("africapep.database.sync.get_db")
+    @patch("africapep.database.sync.neo4j_client")
+    def test_null_raw_text_does_not_crash(self, mock_neo4j, mock_get_db):
+        mock_neo4j.run.side_effect = [[], [_source(raw_text=None)]]
+        db = _db()
+        db.execute.return_value.rowcount = 0
+        mock_get_db.return_value = db
+
+        sync_all()
+
+        inserts = [p for sql, p in _source_statements(db)
+                   if sql.lstrip().upper().startswith("INSERT")]
+        assert inserts[0]["text"] == ""

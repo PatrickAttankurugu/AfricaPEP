@@ -510,7 +510,14 @@ class WikidataScraper(BaseScraper):
             title=position,
             institution=institution or position,
             country_code=self.country_code,
-            source_url=f"https://www.wikidata.org/wiki/{self._country_qid}",
+            # Provenance points at the person's own Wikidata item, so a
+            # reviewer can verify the record. It used to be the country's
+            # item, which says nothing about the individual.
+            source_url=(
+                f"https://www.wikidata.org/wiki/{wikidata_qid}"
+                if wikidata_qid.startswith("Q")
+                else f"https://www.wikidata.org/wiki/{self._country_qid}"
+            ),
             source_type="WIKIDATA",
             raw_text=f"{name} - {position}",
             scraped_at=now,

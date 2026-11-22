@@ -191,6 +191,8 @@ class Neo4jClient:
         MERGE (s:SourceRecord {id: row.id})
         SET s.source_url = row.source_url,
             s.source_type = row.source_type,
+            s.first_scraped_at = coalesce(s.first_scraped_at, s.scraped_at,
+                                          datetime(row.scraped_at)),
             s.scraped_at = datetime(row.scraped_at),
             s.raw_text = row.raw_text,
             s.country = row.country
