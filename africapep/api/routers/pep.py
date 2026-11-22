@@ -1,4 +1,6 @@
-"""GET /api/v1/pep/{id} — full PEP profile retrieval."""
+"""GET /api/v1/pep/{id} — full PEP profile retrieval.
+GET /api/v1/pep/{id}/ftm — the same profile as FollowTheMoney entities.
+"""
 import asyncio
 
 from fastapi import APIRouter, HTTPException, Request
@@ -9,6 +11,7 @@ from africapep.api.schemas import (
     tier_to_risk_level, country_flag
 )
 from africapep.api.limits import limiter
+from africapep.export.ftm import profile_to_entities
 from africapep.database.neo4j_client import neo4j_client
 
 log = structlog.get_logger()
@@ -44,6 +47,22 @@ def collapse_sources(sources) -> list[SourceResponse]:
 @limiter.limit("120/minute")
 async def get_pep_profile(request: Request, pep_id: str):
     """Get full PEP profile including all positions, sources, and name variants."""
+    return await _load_profile(pep_id)
+
+
+@router.get("/pep/{pep_id}/ftm")
+@limiter.limit("120/minute")
+async def get_pep_ftm(request: Request, pep_id: str):
+    """The profile as FollowTheMoney entities (Person, Position, Occupancy).
+
+    The format used by OpenSanctions and Aleph. A person with a Wikidata item
+    is identified by the bare QID, the same convention OpenSanctions uses.
+    """
+    profile = await _load_profile(pep_id)
+    return {"entities": profile_to_entities(profile.model_dump())}
+
+
+async def _load_profile(pep_id: str) -> PepProfileResponse:
     results = await asyncio.to_thread(neo4j_client.get_person, pep_id)
 
     if not results:

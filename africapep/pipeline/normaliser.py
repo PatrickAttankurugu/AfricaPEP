@@ -391,15 +391,23 @@ def generate_name_variants(full_name: str) -> list[str]:
 
 
 def normalise_country(raw: str) -> str:
-    """Normalise country to ISO 3166-1 alpha-2."""
+    """Normalise country to ISO 3166-1 alpha-2.
+
+    Returns "" for a name that is not recognised. The previous fallback took
+    the first two letters, which invented wrong codes: "Germany" became GE
+    (Georgia) and "ECOWAS" became EC (Ecuador). An unknown country is better
+    recorded as unknown than as the wrong country.
+    """
     if not raw:
         return ""
-    raw_lower = raw.strip().lower()
-    if raw_lower in COUNTRY_ALIASES:
-        return COUNTRY_ALIASES[raw_lower]
-    if len(raw) == 2 and raw.upper() in {v for v in COUNTRY_ALIASES.values()}:
-        return raw.upper()
-    return raw.upper()[:2]
+    value = raw.strip()
+    alias = COUNTRY_ALIASES.get(value.lower())
+    if alias:
+        return alias
+    if len(value) == 2 and value.isalpha():
+        return value.upper()
+    log.warning("country_not_recognised", raw=value[:60])
+    return ""
 
 
 def normalise_institution(raw: str) -> str:

@@ -69,6 +69,15 @@ class TestNormaliser:
         assert normalise_country("kenya") == "KE"
         assert normalise_country("south africa") == "ZA"
 
+    def test_unknown_country_is_not_guessed_from_its_first_letters(self):
+        from africapep.pipeline.normaliser import normalise_country
+
+        assert normalise_country("Germany") == ""      # was GE (Georgia)
+        assert normalise_country("ECOWAS") == ""       # was EC (Ecuador)
+        assert normalise_country("United States") == ""
+        assert normalise_country("fr") == "FR"         # a real two-letter code passes
+        assert normalise_country("  Ghana ") == "GH"
+
     def test_determine_branch(self):
         from africapep.pipeline.normaliser import determine_branch
 
