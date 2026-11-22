@@ -50,7 +50,7 @@ python -m africapep.database.seed
 
 ```bash
 # All unit tests (no database needed)
-pytest tests/ -v -m "not integration"
+pytest tests/ -v -m "not integration"   # everything; no test needs a database
 
 # All tests including integration
 pytest tests/ -v

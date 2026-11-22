@@ -1,4 +1,4 @@
-"""GET /api/v1/coverage — per-country data quality and freshness.
+"""GET /api/v1/coverage: per-country data quality and freshness.
 
 Answers the questions a compliance user should ask before relying on a
 "no match": how complete is this country, how fresh is it, and is anything

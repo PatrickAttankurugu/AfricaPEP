@@ -212,6 +212,31 @@ curl http://localhost:8000/api/v1/countries
 curl http://localhost:8000/api/v1/stats
 ```
 
+### Screen With a Date of Birth
+
+A date of birth confirms a hit or marks it as a probable false positive. Each match reports `explanation.dob_match`.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/screen \
+  -H "Content-Type: application/json" \
+  -d '{"name": "William Ruto", "date_of_birth": "1966-12-21"}'
+```
+
+### Data Quality by Country
+
+```bash
+curl http://localhost:8000/api/v1/coverage
+```
+
+### FollowTheMoney Export
+
+One profile as [FollowTheMoney](https://followthemoney.tech/) entities (the format used by OpenSanctions and Aleph), or the whole database as a `.ftm.json` file:
+
+```bash
+curl http://localhost:8000/api/v1/pep/wd:Q57553/ftm
+docker compose exec api python -m scripts.export_ftm --out africapep.ftm.json
+```
+
 ## Run Scrapers Manually
 
 ```bash
@@ -298,7 +323,7 @@ africapep/
 ├── pipeline/       # NLP normaliser, FATF classifier, entity resolver
 ├── scraper/        # BaseScraper + WikidataScraper (SPARQL-based)
 └── scheduler/      # APScheduler job definitions
-tests/              # 170+ tests covering scraper, pipeline, and API
+tests/              # 300+ tests covering scraper, pipeline, and API
 docs/               # Design documents and plans
 ```
 

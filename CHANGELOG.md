@@ -5,6 +5,38 @@ All notable changes to AfricaPEP will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Date-of-birth matching in screening: pass `date_of_birth` (`YYYY` or `YYYY-MM-DD`) to `/screen` or a batch entry, and each match reports `explanation.dob_match` (`exact`, `year`, `mismatch`, `unknown`). Exact matches sort first; scores are unchanged; mismatches are kept unless `exclude_dob_mismatch` is set
+- `GET /api/v1/coverage`: per-country profile counts by tier, date-of-birth completeness, freshness, last scrape status and data-quality flags
+- FollowTheMoney export (#51): `GET /api/v1/pep/{id}/ftm`, and `scripts/export_ftm.py` for a whole-database or per-country `.ftm.json` file
+- Match explanations include the orthographic and phonetic component scores
+- Screening also retrieves profiles that carry the query as an exact alias
+- `scripts/dedup_source_records.py` to remove historical duplicate source rows (report-only by default)
+- Rate limits on `/search`, `/pep/{id}` and `/pep/{id}/graph` (120 per minute)
+
+### Fixed
+- Entity resolution merged people with different Wikidata QIDs when their names were similar. In production the sitting King Mohammed VI had been absorbed into Mohammed V. Name matching now only applies when at least one record has no QID
+- `is_active_pep` stayed true after every position had ended; it is now derived from the positions held, and a known date of death ends every position
+- A repeat term of the same office was dropped as a duplicate, which could lose the current term
+- Source records were duplicated on every scrape and every sync (29.7 million rows for 52 thousand profiles). Source ids are now content-derived and the Postgres sync is idempotent and incremental
+- Wikidata provenance pointed at the country's item; it now points at the person's own item
+- Name casing: `Ndung'U`, `Ng'Ang'A` and `Mohammed Vi Of Morocco` are no longer produced. Mixed-case names are left as they arrive
+- Honorific stripping matched inside words (`Obasanjo` became `Sanjo`), and removed `Nana` from `Nana Akufo-Addo`
+- A batch entry that failed was returned as an empty match list, which reads as a clear result. It now has `status: "error"` and is counted in `failed_queries`
+- Rate limits were shared by every caller behind the reverse proxy; they are now counted per client address
+- `/pep/{id}` showed another holder's term dates for a shared position, returned a 500 for a null tier, and listed the same source dozens of times
+- `/pep/{id}/graph` returned organisations with no edge connecting them
+- Error responses raised by routers (404, 503) lacked the documented `code` field
+- The search `Link` header did not URL-encode the query, and pointed at page 0 for an empty result
+- Unknown country names were turned into wrong ISO codes (`Germany` became `GE`)
+- The scrape job logged `SUCCESS` when countries or the graph write had failed; it now logs `PARTIAL` or `FAILED` and names what failed
+
+### Changed
+- The default CORS origin is `https://africapep-frontend.vercel.app`. The lapsed `pep.patrickaiafrica.com` is no longer trusted
+- API tests no longer carry the `integration` marker (they need no database) and now run in CI; `httpx` is pinned in `requirements-dev.txt` so the test client works
+
 ## [1.1.0] - 2026-07-13
 
 ### Added

@@ -31,7 +31,7 @@ jobs:
           pip install -r requirements-dev.txt
 
       - name: Lint with ruff
-        run: ruff check africapep/ tests/ --select E,F,W --ignore E501
+        run: ruff check africapep/ tests/ scripts/ --select E,F,W --ignore E501
 
       - name: Run unit tests
         run: pytest tests/ -v -m "not integration" --tb=short

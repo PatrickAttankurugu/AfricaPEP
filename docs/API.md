@@ -20,8 +20,11 @@ The following read-only endpoints are publicly accessible and **do not require**
 - `POST /screen/batch`
 - `GET /search`
 - `GET /pep/{pep_id}`
+- `GET /pep/{pep_id}/graph`
+- `GET /pep/{pep_id}/ftm`
 - `GET /stats`
 - `GET /countries`
+- `GET /coverage`
 
 All other endpoints require an `X-API-Key` request header.
 
@@ -56,11 +59,40 @@ POST /screen
 | name | string | ✅ | Name to screen |
 | threshold | float | No | Minimum similarity score used for matching |
 | country | string | No | Restrict matching to a specific ISO country code |
+| date_of_birth | string | No | Subject's date of birth, `YYYY-MM-DD` or `YYYY` |
+| exclude_dob_mismatch | boolean | No | Drop matches whose known birth year contradicts `date_of_birth` (default `false`) |
 
 ### Validation
 
 - `name` must be between **2 and 200 characters**.
 - `threshold` defaults to **0.75** when omitted.
+- `date_of_birth` must be `YYYY-MM-DD` or `YYYY`; anything else returns HTTP 400.
+
+### Date of birth matching
+
+Name matching alone cannot separate two people who share a name. When you supply `date_of_birth`, each match carries `explanation.dob_match`:
+
+| Value | Meaning |
+|------|---------|
+| `exact` | Full date of birth agrees. Strong confirmation. |
+| `year` | Birth year agrees. Either you supplied only a year, or the source knows only the year (Wikidata reports a year-only birth as 1 January). |
+| `mismatch` | Birth years differ. Probably a different person. |
+| `unknown` | The profile has no date of birth, so it cannot be confirmed or ruled out. |
+
+Results with an `exact` match are listed first and `mismatch` results last. `match_score` is the name score and is not changed by the date of birth. Mismatches are still returned by default, because a source date can be wrong and a missed PEP costs more than a reviewed false positive. Set `exclude_dob_mismatch` to `true` to drop them.
+
+### Match explanation
+
+Every match includes an `explanation` object:
+
+| Field | Description |
+|------|-------------|
+| name_similarity | Score against the profile's primary name |
+| best_variant_score | Highest score across the primary name and all aliases |
+| matched_variant | The alias that scored best, when it beat the primary name |
+| orthographic | Spelling similarity of the best-scoring form |
+| phonetic | Sound-alike similarity of the best-scoring form |
+| dob_match | See above. `null` when no `date_of_birth` was supplied |
 
 ## Example Request
 
@@ -124,17 +156,13 @@ A batch request accepts a list of **objects**, not plain strings.
 
 ### Constraints
 
-- Maximum **50 names** per request.
-- Exceeding the limit returns **HTTP 400** with:
-
-```json
-{
-  "detail": "...",
-  "code": "BATCH_SIZE_EXCEEDED"
-}
-```
-
+- Maximum **50 names** per request. Exceeding the limit returns **HTTP 400** with code `VALIDATION_ERROR`.
 - `threshold` defaults to **0.65** if omitted.
+- Each entry may carry its own `country` and `date_of_birth`. `exclude_dob_mismatch` is set once for the whole batch.
+
+### Failed entries
+
+Each result has a `status`. When screening one name fails, that entry is returned with `status: "error"`, an `error` message and an empty `matches` list, and the response's `failed_queries` counts such entries. **An error is not a clear result.** Check `failed_queries` and screen those names again.
 
 ## Example Request
 
@@ -174,11 +202,14 @@ curl -X POST https://api-pep.102-37-18-200.sslip.io/api/v1/screen/batch \
     {
       "query_name": "Ngozi Okonjo-Iweala",
       "match_count": 0,
-      "matches": []
+      "matches": [],
+      "status": "ok",
+      "error": null
     }
   ],
   "total_queries": 2,
   "total_matches": 2,
+  "failed_queries": 0,
   "screening_id": "48807620-8c97-4d80-8310-ae53ac757d77",
   "screened_at": "2026-07-12T17:45:07Z",
   "threshold": 0.65
@@ -321,6 +352,80 @@ The profile endpoint returns detailed information including:
 
 ---
 
+## Coverage and Data Quality
+
+Per-country coverage, completeness and freshness. Use it to judge how much weight a "no match" carries for a given country.
+
+```http
+GET /coverage
+```
+
+```bash
+curl "https://api-pep.102-37-18-200.sslip.io/api/v1/coverage"
+```
+
+```json
+{
+  "generated_at": "2026-11-22T12:00:00+00:00",
+  "total_countries": 54,
+  "countries_flagged": 9,
+  "last_scrape": {
+    "status": "SUCCESS",
+    "finished_at": "2026-11-22T05:58:10+00:00",
+    "records_processed": 118204
+  },
+  "countries": [
+    {
+      "code": "GH",
+      "name": "Ghana",
+      "region": "West",
+      "total_peps": 2764,
+      "active_peps": 1420,
+      "tier_1": 410,
+      "tier_2": 2301,
+      "tier_3": 53,
+      "active_tier_1": 96,
+      "with_date_of_birth_pct": 61.4,
+      "active_without_position_pct": 0.8,
+      "last_updated": "2026-11-22T05:58:10+00:00",
+      "flags": []
+    }
+  ]
+}
+```
+
+The figures above are illustrative. `last_scrape.status` is `SUCCESS`, `PARTIAL` (some countries or the search-index sync failed) or `FAILED`.
+
+| Flag | Meaning |
+|------|---------|
+| `no_active_tier_1` | No sitting head of state, minister or top judge is held for this country |
+| `active_without_position` | More than 5% of active profiles list no current position |
+| `stale` | No profile refreshed in the last 14 days |
+| `low_coverage` | Fewer than 200 profiles |
+| `no_data` | No profiles at all |
+
+Results are cached for 10 minutes.
+
+---
+
+## FollowTheMoney Export
+
+A profile as [FollowTheMoney](https://followthemoney.tech/) entities, the format used by OpenSanctions and Aleph.
+
+```http
+GET /pep/{pep_id}/ftm
+```
+
+```bash
+curl "https://api-pep.102-37-18-200.sslip.io/api/v1/pep/wd:Q50678/ftm"
+```
+
+The response is `{"entities": [...]}` holding one `Person` (tagged `role.pep`), one `Position` per office, and one `Occupancy` per office held with `startDate`, `endDate` and a `status` of `current`, `ended` or `unknown`. A person with a Wikidata item is identified by the bare QID (`Q50678`), the convention OpenSanctions uses.
+
+To export the whole database as a newline-delimited `.ftm.json` file, run `python -m scripts.export_ftm` against your own deployment.
+
+---
+
 ## Rate Limits
 
 The API enforces the following rate limits per client IP:
@@ -329,6 +434,8 @@ The API enforces the following rate limits per client IP:
 |----------|-------|
 | `POST /screen` | 60 requests per minute |
 | `POST /screen/batch` | 20 requests per minute |
+| `GET /search` | 120 requests per minute |
+| `GET /pep/{pep_id}`, `/graph`, `/ftm` | 120 requests per minute each |
 
 When a rate limit is exceeded, the API returns **HTTP 429 Too Many Requests**.
 
@@ -372,6 +479,17 @@ Error responses use a consistent format:
   "code": "..."
 }
 ```
+
+| Code | Status | When |
+|------|--------|------|
+| `VALIDATION_ERROR` | 400 | A request field is missing or invalid |
+| `BAD_REQUEST` | 400 | The request itself is malformed |
+| `UNAUTHORIZED` | 401 | Missing or invalid API key on a protected path |
+| `NOT_FOUND` | 404 | Unknown profile id or path |
+| `REQUEST_TOO_LARGE` | 413 | Request body over the size limit |
+| `RATE_LIMIT_EXCEEDED` | 429 | Too many requests |
+| `INTERNAL_ERROR` | 500 | Unexpected server error |
+| `DATABASE_UNAVAILABLE` | 503 | A database is temporarily unreachable |
 
 
 

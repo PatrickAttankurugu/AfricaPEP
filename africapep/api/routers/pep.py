@@ -1,5 +1,5 @@
-"""GET /api/v1/pep/{id} — full PEP profile retrieval.
-GET /api/v1/pep/{id}/ftm — the same profile as FollowTheMoney entities.
+"""GET /api/v1/pep/{id}: full PEP profile retrieval.
+GET /api/v1/pep/{id}/ftm: the same profile as FollowTheMoney entities.
 """
 import asyncio
 
