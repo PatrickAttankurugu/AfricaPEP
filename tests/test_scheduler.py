@@ -135,3 +135,14 @@ def test_log_job_uses_patchable_helpers():
         sys.modules.pop("africapep.scheduler.jobs", None)
         from africapep.scheduler import jobs
         assert callable(jobs._log_job) and callable(jobs.sync_all)
+
+
+def test_sync_job_waits_for_a_running_scrape(job):
+    """The standalone sync must not run while the scrape is still writing."""
+    from africapep.scheduler import jobs
+
+    seen = []
+    job.sync.side_effect = lambda: seen.append(jobs._pipeline_lock.locked()) or 1
+    jobs.sync_neo4j_to_postgres()
+    assert seen == [True]
+    assert not jobs._pipeline_lock.locked()

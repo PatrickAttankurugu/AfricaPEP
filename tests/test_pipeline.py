@@ -259,6 +259,15 @@ class TestNameCasingIsPreserved:
 
         assert normalise_name("MAHAMA John Dramani") == "Mahama John Dramani"
         assert normalise_name("Alassane OUATTARA") == "Alassane Ouattara"
+        assert normalise_name("Amadou BA") == "Amadou Ba"
+        assert normalise_name("Ahmed ALI") == "Ahmed Ali"
+
+    def test_lowercase_first_word_is_capitalised(self):
+        from africapep.pipeline.normaliser import normalise_name
+
+        assert normalise_name("kwame Mensah") == "Kwame Mensah"
+        assert normalise_name("Daniel arap Moi") == "Daniel arap Moi"
+        assert normalise_name("JB Danquah") == "JB Danquah"
 
     def test_short_capital_tokens_are_kept(self):
         from africapep.pipeline.normaliser import normalise_name

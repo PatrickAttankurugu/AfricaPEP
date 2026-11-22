@@ -2,6 +2,7 @@
 
 Run with: python -m africapep.scheduler.jobs
 """
+import threading
 import uuid
 from datetime import datetime, timezone
 
@@ -15,6 +16,11 @@ from africapep.database.sync import sync_all
 
 log = structlog.get_logger()
 scheduler = BlockingScheduler()
+
+# The scrape and the standalone sync both write the search index. APScheduler
+# runs jobs on a thread pool, so a scrape still running at 06:00 would overlap
+# the sync. One lock makes whichever starts second wait for the first.
+_pipeline_lock = threading.Lock()
 
 
 def _log_job(job_name: str, started: datetime, records: int,
@@ -49,6 +55,11 @@ def run_wikidata_scraper():
       Postgres sync failed. ``error_message`` names what to re-run.
     - ``FAILED``: nothing usable came back, or the graph write failed.
     """
+    with _pipeline_lock:
+        _run_wikidata_scraper()
+
+
+def _run_wikidata_scraper():
     started = datetime.now(timezone.utc)
     log.info("job_started", job="run_wikidata_scraper")
     total_records = 0
@@ -124,7 +135,8 @@ def sync_neo4j_to_postgres():
     log.info("job_started", job="sync_neo4j_to_postgres")
 
     try:
-        synced = sync_all()
+        with _pipeline_lock:
+            synced = sync_all()
         _log_job("sync_neo4j_to_postgres", started, synced, "SUCCESS")
     except Exception as e:
         log.error("job_failed", job="sync_neo4j_to_postgres", error=str(e))

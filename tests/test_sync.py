@@ -278,7 +278,9 @@ class TestSourceRecordSyncIsIdempotent:
 
         query, params = mock_neo4j.run.call_args_list[1][0]
         assert "$since" in query
-        assert params == {"since": "2026-11-15T02:00:00+00:00"}
+        # 36 hours before the newest mirrored scrape, so a sync that overlapped
+        # a scrape still picks up the batches written after it.
+        assert params == {"since": "2026-11-13T14:00:00+00:00"}
 
     @patch("africapep.database.sync.get_db")
     @patch("africapep.database.sync.neo4j_client")

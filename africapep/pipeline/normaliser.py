@@ -207,6 +207,10 @@ def _capitalise_word(word: str) -> str:
     return "-".join(pieces)
 
 
+def _has_vowel(word: str) -> bool:
+    return any(c in "aeiouy" for c in word.lower())
+
+
 def _fix_case(name: str) -> str:
     """Re-case only what carries no case information.
 
@@ -229,8 +233,13 @@ def _fix_case(name: str) -> str:
                 result.append(word.lower())
             else:
                 result.append(_capitalise_word(word))
-        elif (len(word) >= 4 and word.isupper() and "." not in word
-              and not _ROMAN_NUMERAL.match(word)):
+        elif (word.isupper() and "." not in word and not _ROMAN_NUMERAL.match(word)
+              and (len(word) >= 4 or (len(word) >= 2 and _has_vowel(word)))):
+            # A word printed in capitals inside a mixed-case name: the
+            # "Alassane OUATTARA" convention. Short surnames (BA, SY, ALI)
+            # count too; vowel-less pairs such as "JB" are initials.
+            result.append(_capitalise_word(word))
+        elif index == 0 and word.islower() and word not in _NAME_PARTICLES:
             result.append(_capitalise_word(word))
         else:
             result.append(word)

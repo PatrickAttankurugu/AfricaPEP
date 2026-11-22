@@ -1,7 +1,7 @@
 """Sync Neo4j graph data to PostgreSQL search index."""
 import json
 import uuid as uuid_mod
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from sqlalchemy import text
 import structlog
 
@@ -9,6 +9,15 @@ from africapep.database.neo4j_client import neo4j_client
 from africapep.database.postgres_client import get_db
 
 log = structlog.get_logger()
+
+# How far behind the newest mirrored scrape the source sync re-reads. Source
+# nodes are stamped with the time their country was scraped, not the time
+# they were written, and one run's nodes are written in batches that are not
+# in scrape-time order. A sync that ran while a scrape was still writing
+# would otherwise move the watermark past nodes not yet written and skip them
+# for good. Re-reading a window longer than any scrape run closes that gap;
+# the upsert is idempotent, so the overlap only costs repeated updates.
+_SOURCE_SYNC_OVERLAP = timedelta(hours=36)
 
 # Namespace UUID for generating deterministic IDs from neo4j_id
 _NAMESPACE = uuid_mod.UUID("a3bb189e-8bf9-3888-9912-ace4e6543002")
@@ -123,8 +132,9 @@ def _sync_sources() -> int:
     never fired and the table grew by the whole graph each sync (29.7 million
     rows for 52 thousand profiles by November 2026).
 
-    Only nodes scraped at or after the newest row already mirrored are read,
-    so a routine sync touches one scrape run's worth of nodes. Each is updated
+    Only nodes scraped since shortly before the newest row already mirrored
+    are read (see ``_SOURCE_SYNC_OVERLAP``), so a routine sync touches one
+    scrape run's worth of nodes. Each is updated
     in place when its row exists and inserted under a deterministic id when it
     does not. No unique constraint is required, so this is safe on a table
     that still holds historical duplicates.
@@ -138,7 +148,7 @@ def _sync_sources() -> int:
     params = None
     if watermark:
         query += " WHERE s.scraped_at >= datetime($since)"
-        params = {"since": watermark.isoformat()}
+        params = {"since": (watermark - _SOURCE_SYNC_OVERLAP).isoformat()}
     query += """
         RETURN s.id AS id, s.source_url AS source_url,
                s.source_type AS source_type, s.country AS country,
