@@ -1,20 +1,62 @@
 """Deduplicate existing Person nodes in Neo4j.
 
 Finds Person nodes with the same full_name + nationality, merges their
-positions, sources, and name_variants into the node with the most
-relationships, then deletes the duplicates.
+positions, sources, and name_variants into one primary node, then deletes the
+duplicates.
+
+Identity guard (December 2026): a shared name is not proof of one person.
+A group holding two or more distinct Wikidata QIDs (node ids ``wd:Q...``) is
+skipped and reported, never merged. When a group holds exactly one QID node,
+that node is the primary, so the QID-derived id survives. Only groups with no
+QID node fall back to "most HELD_POSITION relationships wins".
+
+The default is a dry run that reports the plan with no writes.
 
 Usage:
-    python -m scripts.dedup_neo4j
+    python -m scripts.dedup_neo4j            # dry run (report only)
+    python -m scripts.dedup_neo4j --apply    # merge and delete
 """
-from neo4j import GraphDatabase
-from africapep.config import settings
-import structlog
+from __future__ import annotations
 
-log = structlog.get_logger()
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-def main():
+def plan_group(nodes: list[tuple[str, int]]) -> tuple[str, list[str]] | None:
+    """Choose the primary and the nodes to fold into it, or None to skip.
+
+    ``nodes`` is a list of (node id, HELD_POSITION count) for one name group.
+    """
+    ids = list(dict.fromkeys(pid for pid, _ in nodes))
+    if len(ids) < 2:
+        return None
+    qids = [pid for pid in ids if pid.startswith("wd:")]
+    if len(qids) > 1:
+        return None
+    if qids:
+        primary = qids[0]
+    else:
+        counts = dict(nodes)
+        primary = max(ids, key=lambda pid: counts[pid])
+    return primary, [pid for pid in ids if pid != primary]
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--apply", action="store_true",
+                        help="merge and delete (default: report only)")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None):
+    from neo4j import GraphDatabase
+
+    from africapep.config import settings
+
+    args = parse_args(argv)
     driver = GraphDatabase.driver(
         settings.neo4j_uri,
         auth=(settings.neo4j_user, settings.neo4j_password),
@@ -31,13 +73,14 @@ def main():
         """)
         dupe_groups = list(dupes)
         print(f"Found {len(dupe_groups)} duplicate groups")
+        skipped = 0
 
         for group in dupe_groups:
             name = group["name"]
             ids = group["ids"]
-            print(f"  Merging {group['count']}x '{name}' ({group['nat']})")
+            print(f"  Group {group['count']}x '{name}' ({group['nat']})")
 
-            # Pick the node with the most HELD_POSITION relationships as primary
+            # Position counts decide the primary only when no node has a QID
             counts = session.run("""
                 UNWIND $ids AS pid
                 MATCH (p:Person {id: pid})
@@ -45,11 +88,17 @@ def main():
                 RETURN pid, count(pos) AS pos_count
                 ORDER BY pos_count DESC
             """, {"ids": ids})
-            count_list = list(counts)
-            primary_id = count_list[0]["pid"]
-            secondary_ids = [c["pid"] for c in count_list[1:]]
+            plan = plan_group([(c["pid"], c["pos_count"]) for c in counts])
+            if plan is None:
+                print("    Skipped: distinct Wikidata QIDs (different people) "
+                      "or nothing to merge")
+                skipped += 1
+                continue
+            primary_id, secondary_ids = plan
 
-            print(f"    Primary: {primary_id}")
+            print(f"    Primary: {primary_id}  folding in: {secondary_ids}")
+            if not args.apply:
+                continue
 
             # Step 2: Merge name_variants from secondaries into primary
             session.run("""
@@ -119,6 +168,9 @@ def main():
             print(f"    Deleted {len(secondary_ids)} duplicate(s)")
 
         # Summary
+        print(f"\nSkipped {skipped} group(s) by the identity guard.")
+        if not args.apply:
+            print("Dry run. Re-run with --apply to merge.")
         total = session.run("MATCH (p:Person) RETURN count(p) AS count")
         print(f"\nTotal Person nodes after dedup: {total.single()['count']}")
 
