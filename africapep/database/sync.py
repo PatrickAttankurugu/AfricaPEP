@@ -1,7 +1,7 @@
 """Sync Neo4j graph data to PostgreSQL search index."""
 import json
 import uuid as uuid_mod
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from sqlalchemy import text
 import structlog
 
@@ -9,6 +9,15 @@ from africapep.database.neo4j_client import neo4j_client
 from africapep.database.postgres_client import get_db
 
 log = structlog.get_logger()
+
+# How far behind the newest mirrored scrape the source sync re-reads. Source
+# nodes are stamped with the time their country was scraped, not the time
+# they were written, and one run's nodes are written in batches that are not
+# in scrape-time order. A sync that ran while a scrape was still writing
+# would otherwise move the watermark past nodes not yet written and skip them
+# for good. Re-reading a window longer than any scrape run closes that gap;
+# the upsert is idempotent, so the overlap only costs repeated updates.
+_SOURCE_SYNC_OVERLAP = timedelta(hours=36)
 
 # Namespace UUID for generating deterministic IDs from neo4j_id
 _NAMESPACE = uuid_mod.UUID("a3bb189e-8bf9-3888-9912-ace4e6543002")
@@ -109,31 +118,71 @@ def sync_all():
             })
             synced += 1
 
-    # Sync source records
-    sources = neo4j_client.run("""
-        MATCH (s:SourceRecord) RETURN s.id AS id, s.source_url AS source_url,
-        s.source_type AS source_type, s.country AS country,
-        s.scraped_at AS scraped_at, s.raw_text AS raw_text
-    """)
+    sources_synced = _sync_sources()
+
+    log.info("sync_complete", persons_synced=synced, sources_synced=sources_synced)
+    return synced
+
+
+def _sync_sources() -> int:
+    """Mirror SourceRecord nodes into Postgres, one row per node.
+
+    Idempotent and incremental. The previous version inserted every node on
+    every run under a fresh uuid4 primary key, so ``ON CONFLICT DO NOTHING``
+    never fired and the table grew by the whole graph each sync (29.7 million
+    rows for 48,000+ profiles by November 2026).
+
+    Only nodes scraped since shortly before the newest row already mirrored
+    are read (see ``_SOURCE_SYNC_OVERLAP``), so a routine sync touches one
+    scrape run's worth of nodes. Each is updated
+    in place when its row exists and inserted under a deterministic id when it
+    does not. No unique constraint is required, so this is safe on a table
+    that still holds historical duplicates.
+    """
+    with get_db() as db:
+        watermark = db.execute(text(
+            "SELECT MAX(scraped_at) FROM source_records"
+        )).scalar()
+
+    query = "MATCH (s:SourceRecord)"
+    params = None
+    if watermark:
+        query += " WHERE s.scraped_at >= datetime($since)"
+        params = {"since": (watermark - _SOURCE_SYNC_OVERLAP).isoformat()}
+    query += """
+        RETURN s.id AS id, s.source_url AS source_url,
+               s.source_type AS source_type, s.country AS country,
+               s.scraped_at AS scraped_at, s.raw_text AS raw_text
+    """
+    sources = neo4j_client.run(query, params) if params else neo4j_client.run(query)
 
     with get_db() as db:
         for src in sources:
-            db.execute(text("""
-                INSERT INTO source_records (id, neo4j_id, source_url, source_type, country, scraped_at, raw_text)
-                VALUES (:id, :neo4j_id, :url, :type, :country, :scraped, :text)
-                ON CONFLICT DO NOTHING
-            """), {
-                "id": str(uuid_mod.uuid4()),
+            row = {
+                "id": _deterministic_id(src["id"]),
                 "neo4j_id": src["id"],
                 "url": src.get("source_url"),
                 "type": src.get("source_type"),
                 "country": src.get("country"),
                 "scraped": str(src.get("scraped_at")) if src.get("scraped_at") else None,
-                "text": src.get("raw_text", "")[:10000],
-            })
+                "text": (src.get("raw_text") or "")[:10000],
+            }
+            updated = db.execute(text("""
+                UPDATE source_records
+                SET source_url = :url, source_type = :type, country = :country,
+                    scraped_at = CAST(:scraped AS timestamptz), raw_text = :text
+                WHERE neo4j_id = :neo4j_id
+            """), row)
+            if updated.rowcount == 0:
+                db.execute(text("""
+                    INSERT INTO source_records
+                        (id, neo4j_id, source_url, source_type, country, scraped_at, raw_text)
+                    VALUES
+                        (CAST(:id AS uuid), :neo4j_id, :url, :type, :country,
+                         CAST(:scraped AS timestamptz), :text)
+                """), row)
 
-    log.info("sync_complete", persons_synced=synced, sources_synced=len(sources))
-    return synced
+    return len(sources)
 
 
 def _parse_date(dob):

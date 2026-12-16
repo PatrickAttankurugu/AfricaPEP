@@ -5,6 +5,43 @@ All notable changes to AfricaPEP will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Date-of-birth matching in screening: pass `date_of_birth` (`YYYY` or `YYYY-MM-DD`) to `/screen` or a batch entry, and each match reports `explanation.dob_match` (`exact`, `year`, `mismatch`, `unknown`). Exact matches sort first; scores are unchanged; mismatches are kept unless `exclude_dob_mismatch` is set
+- `GET /api/v1/coverage`: per-country profile counts by tier, date-of-birth completeness, freshness, last scrape status and data-quality flags
+- FollowTheMoney export (#51): `GET /api/v1/pep/{id}/ftm`, and `scripts/export_ftm.py` for a whole-database or per-country `.ftm.json` file
+- Match explanations include the orthographic and phonetic component scores
+- Screening also retrieves profiles that carry the query as an exact alias
+- `scripts/dedup_source_records.py` to remove historical duplicate source rows (report-only by default)
+- Rate limits on `/search`, `/pep/{id}` and `/pep/{id}/graph` (120 per minute)
+- Labelled entity-resolution fixture grown from 23 to 401 pairs (298 scored, 103 set aside as uncertain), built from Wikidata labels and aliases by `scripts/build_eval_pairs.py`, with the labelling rule recorded on every pair. Precision, recall and F1 with n and thresholds are published in the README
+
+### Fixed
+- Entity resolution merged people with different Wikidata QIDs when their names were similar. In production the sitting King Mohammed VI had been absorbed into Mohammed V. Name matching now only applies when at least one record has no QID
+- `is_active_pep` stayed true after every position had ended; it is now derived from the positions held, and a known date of death ends every position
+- A repeat term of the same office was dropped as a duplicate, which could lose the current term
+- Source records were duplicated on every scrape and every sync (29.7 million rows for 48,000+ profiles). Source ids are now content-derived and the Postgres sync is idempotent and incremental
+- Wikidata provenance pointed at the country's item; it now points at the person's own item
+- Name casing: `Ndung'U`, `Ng'Ang'A` and `Mohammed Vi Of Morocco` are no longer produced. Mixed-case names are left as they arrive
+- Honorific stripping matched inside words (`Obasanjo` became `Sanjo`), and removed `Nana` from `Nana Akufo-Addo`
+- A batch entry that failed was returned as an empty match list, which reads as a clear result. It now has `status: "error"` and is counted in `failed_queries`
+- Rate limits were shared by every caller behind the reverse proxy; they are now counted per client address
+- `/pep/{id}` showed another holder's term dates for a shared position, returned a 500 for a null tier, and listed the same source dozens of times
+- `/pep/{id}/graph` returned organisations with no edge connecting them
+- Error responses raised by routers (404, 503) lacked the documented `code` field
+- The search `Link` header did not URL-encode the query, and pointed at page 0 for an empty result
+- Unknown country names were turned into wrong ISO codes (`Germany` became `GE`)
+- The Splink dedup pass could auto-merge two different Wikidata QIDs when position corroborated the name (Mohammed V and Mohammed VI both held "King of Morocco"). Such pairs now go to review
+- `scripts/dedup_neo4j.py` merged every group of Person nodes sharing a name and nationality, including different people with different QIDs. Groups with more than one QID are now skipped, a QID node is always kept as the primary, and the script is a dry run unless `--apply` is passed
+- The scrape job logged `SUCCESS` when countries or the graph write had failed; it now logs `PARTIAL` or `FAILED` and names what failed
+
+### Changed
+- Name-matching regression floors lowered to the values measured on the larger fixture (screening recall 0.88, merge-gate precision 0.73), replacing floors set on the 23-pair fixture that the larger set does not meet
+- Record count stated as 48,000+ everywhere; the PEP badge is static (it read a temporary API host) and the tests badge says 300+
+- The default CORS origin is `https://africapep-frontend.vercel.app`. The lapsed `pep.patrickaiafrica.com` is no longer trusted
+- API tests no longer carry the `integration` marker (they need no database) and now run in CI; `httpx` is pinned in `requirements-dev.txt` so the test client works
+
 ## [1.1.0] - 2026-07-13
 
 ### Added
@@ -42,15 +79,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Neo4j graph database as source of truth with full relationship modelling
 - PostgreSQL search index with pg_trgm fuzzy matching and tsvector full-text search
 - FastAPI with industry-standard screening response format
-  - `POST /api/v1/screen` — single name screening with fuzzy matching
-  - `POST /api/v1/screen/batch` — batch screening (up to 50 names)
-  - `GET /api/v1/search` — full-text search with country/tier/active filters
-  - `GET /api/v1/stats` — database statistics
-  - `GET /api/v1/countries` — country coverage information
-  - `GET /health` — health check
+  - `POST /api/v1/screen`: single name screening with fuzzy matching
+  - `POST /api/v1/screen/batch`: batch screening (up to 50 names)
+  - `GET /api/v1/search`: full-text search with country/tier/active filters
+  - `GET /api/v1/stats`: database statistics
+  - `GET /api/v1/countries`: country coverage information
+  - `GET /health`: health check
 - Match explanation in screening responses (scoring breakdown)
 - FATF Recommendation 12 compliant tier classification (Tier 1/2/3)
-- Full audit trail — every screening logged to `screening_log` table
+- Full audit trail: every screening logged to `screening_log` table
 - Docker Compose setup for all services
 - Next.js frontend with screening UI, batch screening, and statistics dashboard
 - 79 unit and integration tests

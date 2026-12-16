@@ -149,8 +149,112 @@ class NormalisedRecord:
     extra_fields: dict
 
 
-def normalise_name(raw_name: str) -> str:
-    """Normalise a person's name: remove honorifics, fix case, unicode normalise."""
+# Honorifics written without the full stop ("Hon Kwame Mensah"). Safe to list
+# now that prefixes only match whole words.
+_UNDOTTED_HONORIFICS = ["hon", "dr", "prof", "mr", "mrs", "ms", "engr", "gen", "col", "capt"]
+
+# Lower-case particles inside a name ("Mohammed VI of Morocco", "van der Merwe").
+_NAME_PARTICLES = {"of", "van", "der", "den", "de", "du", "da", "dos", "das"}
+
+_ROMAN_NUMERAL = re.compile(r"^(?=[IVX])X{0,3}(IX|IV|V?I{0,3})$", re.IGNORECASE)
+_APOSTROPHES = "'\u2019"
+
+
+def _strip_honorifics(name: str) -> str:
+    """Remove leading honorifics, matched as whole words.
+
+    A prefix test without a word boundary turned "Obasanjo" into "Sanjo"
+    ("oba") and would turn "Sirleaf" into "Leaf" ("sir"). Several honorifics
+    are also given names (Nana, Justice, Sultan), so stripping never leaves a
+    single word: "Nana Akufo-Addo" keeps its "Nana".
+    """
+    prefixes = sorted(HONORIFIC_PREFIXES + _UNDOTTED_HONORIFICS, key=len, reverse=True)
+    stripped = True
+    while stripped:
+        stripped = False
+        lowered = name.lower()
+        for prefix in prefixes:
+            if not lowered.startswith(prefix):
+                continue
+            rest = name[len(prefix):]
+            # Whole word: the honorific ends the string, is followed by
+            # whitespace, or ends in a full stop ("Dr.Amina").
+            if rest and not rest[0].isspace() and not prefix.endswith("."):
+                continue
+            rest = rest.strip()
+            if len(rest.split()) < 2:
+                continue
+            name = rest
+            stripped = True
+            break
+    return name
+
+
+def _capitalise_word(word: str) -> str:
+    """Capitalise one word that arrived without usable case information."""
+    if _ROMAN_NUMERAL.match(word):
+        return word.upper()
+    pieces = []
+    for piece in word.split("-"):
+        piece = piece[:1].upper() + piece[1:].lower()
+        # O'Brien, N'Diaye, D'Almeida: a single letter before the apostrophe
+        # starts a new capitalised part. Ndung'u and Ng'ang'a do not.
+        if len(piece) > 2 and piece[1] in _APOSTROPHES:
+            piece = piece[:2] + piece[2].upper() + piece[3:]
+        if piece.startswith("Mc") and len(piece) > 2:
+            piece = "Mc" + piece[2].upper() + piece[3:]
+        pieces.append(piece)
+    return "-".join(pieces)
+
+
+def _has_vowel(word: str) -> bool:
+    return any(c in "aeiouy" for c in word.lower())
+
+
+def _fix_case(name: str) -> str:
+    """Re-case only what carries no case information.
+
+    A mixed-case name ("Njuguna Ndung'u", "Mohammed VI of Morocco") is already
+    correct and is left alone, apart from words printed wholly in capitals
+    (the "MAHAMA John Dramani" convention). A name that is entirely upper or
+    lower case is capitalised word by word, keeping regnal numbers upper case
+    and particles lower case.
+    """
+    words = name.split(" ")
+    letters = [c for c in name if c.isalpha()]
+    no_case_information = (
+        all(c.isupper() for c in letters) or all(c.islower() for c in letters)
+    )
+
+    result = []
+    for index, word in enumerate(words):
+        if no_case_information:
+            if index > 0 and word.lower() in _NAME_PARTICLES:
+                result.append(word.lower())
+            else:
+                result.append(_capitalise_word(word))
+        elif (word.isupper() and "." not in word and not _ROMAN_NUMERAL.match(word)
+              and (len(word) >= 4 or (len(word) >= 2 and _has_vowel(word)))):
+            # A word printed in capitals inside a mixed-case name: the
+            # "Alassane OUATTARA" convention. Short surnames (BA, SY, ALI)
+            # count too; vowel-less pairs such as "JB" are initials.
+            result.append(_capitalise_word(word))
+        elif index == 0 and word.islower() and word not in _NAME_PARTICLES:
+            result.append(_capitalise_word(word))
+        else:
+            result.append(word)
+    return " ".join(result)
+
+
+def normalise_name(raw_name: str, strip_honorifics: bool = True) -> str:
+    """Normalise a person's name: remove honorifics, fix case, unicode normalise.
+
+    Args:
+        raw_name: The name as scraped.
+        strip_honorifics: Set False for sources whose names are already
+            canonical (Wikidata labels), where a leading "Nana" or "Sultan"
+            is part of the name, not a form of address.
+    """
     if not raw_name:
         return ""
 
@@ -160,19 +264,10 @@ def normalise_name(raw_name: str) -> str:
     # Remove extra whitespace
     name = re.sub(r"\s+", " ", name).strip()
 
-    # Remove honorific prefixes
-    name_lower = name.lower()
-    for prefix in sorted(HONORIFIC_PREFIXES, key=len, reverse=True):
-        if name_lower.startswith(prefix):
-            name = name[len(prefix):].strip()
-            name_lower = name.lower()
+    if strip_honorifics:
+        name = _strip_honorifics(name)
 
-    # Title case
-    name = name.title()
-
-    # Fix common title-case issues (Mc, O', etc.)
-    name = re.sub(r"\bMc([a-z])", lambda m: "Mc" + m.group(1).upper(), name)
-    name = re.sub(r"\bO'([a-z])", lambda m: "O'" + m.group(1).upper(), name)
+    name = _fix_case(name)
 
     # Remove trailing commas, periods
     name = name.rstrip(",.")
@@ -305,15 +400,23 @@ def generate_name_variants(full_name: str) -> list[str]:
 
 
 def normalise_country(raw: str) -> str:
-    """Normalise country to ISO 3166-1 alpha-2."""
+    """Normalise country to ISO 3166-1 alpha-2.
+
+    Returns "" for a name that is not recognised. The previous fallback took
+    the first two letters, which invented wrong codes: "Germany" became GE
+    (Georgia) and "ECOWAS" became EC (Ecuador). An unknown country is better
+    recorded as unknown than as the wrong country.
+    """
     if not raw:
         return ""
-    raw_lower = raw.strip().lower()
-    if raw_lower in COUNTRY_ALIASES:
-        return COUNTRY_ALIASES[raw_lower]
-    if len(raw) == 2 and raw.upper() in {v for v in COUNTRY_ALIASES.values()}:
-        return raw.upper()
-    return raw.upper()[:2]
+    value = raw.strip()
+    alias = COUNTRY_ALIASES.get(value.lower())
+    if alias:
+        return alias
+    if len(value) == 2 and value.isalpha():
+        return value.upper()
+    log.warning("country_not_recognised", raw=value[:60])
+    return ""
 
 
 def normalise_institution(raw: str) -> str:
@@ -362,7 +465,11 @@ def parse_date(raw: str) -> Optional[date]:
 
 def normalise_record(record: RawPersonRecord) -> NormalisedRecord:
     """Full normalisation pipeline for a raw person record."""
-    full_name = normalise_name(record.full_name)
+    # Wikidata labels are canonical names; national sources print styled
+    # forms of address ("Hon. Dr. ...") that need stripping.
+    full_name = normalise_name(
+        record.full_name, strip_honorifics=record.source_type != "WIKIDATA"
+    )
     variants = generate_name_variants(full_name)
     country = normalise_country(record.country_code)
     institution = normalise_institution(record.institution)

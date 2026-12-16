@@ -7,6 +7,16 @@ from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from africapep import __version__
+from africapep.pipeline.dob import parse_query_dob
+
+
+def _validate_dob(value: Optional[str]) -> Optional[str]:
+    if value is None or value == "":
+        return None
+    parse_query_dob(value)  # raises ValueError with a readable message
+    return value.strip()
+
 
 # ── Request models ──
 
@@ -14,9 +24,16 @@ class ScreeningRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=200, description="Name to screen")
     country: Optional[str] = Field(None, min_length=2, max_length=2, description="ISO 3166-1 alpha-2 country code")
     threshold: float = Field(0.75, ge=0.0, le=1.0, description="Minimum match score (0.0-1.0)")
+    date_of_birth: Optional[str] = Field(
+        None, description="Subject's date of birth, YYYY-MM-DD or YYYY. Used to confirm or question each match")
+    exclude_dob_mismatch: bool = Field(
+        False, description="Drop matches whose known birth year contradicts date_of_birth")
+
+    _check_dob = field_validator("date_of_birth")(_validate_dob)
 
     model_config = {"json_schema_extra": {
-        "examples": [{"name": "Kwame Mensah", "country": "GH", "threshold": 0.75}]
+        "examples": [{"name": "Kwame Mensah", "country": "GH", "threshold": 0.75,
+                      "date_of_birth": "1965-03-15"}]
     }}
 
 
@@ -50,11 +67,18 @@ class SourceResponse(BaseModel):
 
 
 class MatchExplanation(BaseModel):
-    """Explains why a match was returned — which scoring components contributed."""
+    """Explains why a match was returned: which scoring components contributed."""
     name_similarity: float = Field(description="Hybrid similarity score between query and matched name (0.0-1.0)")
     best_variant_score: float = Field(description="Highest score across all name variants (0.0-1.0)")
-    method: str = Field(default="hybrid_levenshtein_jaro_winkler", description="Scoring algorithm used")
+    method: str = Field(default="orthographic_phonetic_best", description="Scoring algorithm used")
     matched_variant: Optional[str] = Field(None, description="Name variant that produced the best score, if different from primary name")
+    orthographic: Optional[float] = Field(
+        None, description="Spelling similarity of the best-scoring name form (edit distance and Jaro-Winkler)")
+    phonetic: Optional[float] = Field(
+        None, description="Sound-alike similarity of the best-scoring name form (Metaphone and Soundex)")
+    dob_match: Optional[str] = Field(
+        None, description="Agreement with the supplied date_of_birth: exact, year, mismatch, or unknown "
+                          "(profile has no date of birth). Null when no date_of_birth was supplied")
 
 
 class MatchResult(BaseModel):
@@ -223,7 +247,7 @@ class HealthResponse(BaseModel):
     status: str
     neo4j: str
     postgres: str
-    version: str = "1.1.0"
+    version: str = __version__
 
     model_config = {"json_schema_extra": {"examples": [{
         "status": "healthy",
@@ -243,11 +267,16 @@ class ErrorResponse(BaseModel):
 class BatchNameEntry(BaseModel):
     name: str = Field(..., min_length=2, max_length=200, description="Name to screen")
     country: Optional[str] = Field(None, min_length=2, max_length=2, description="ISO 3166-1 alpha-2 country code")
+    date_of_birth: Optional[str] = Field(None, description="Subject's date of birth, YYYY-MM-DD or YYYY")
+
+    _check_dob = field_validator("date_of_birth")(_validate_dob)
 
 
 class BatchScreeningRequest(BaseModel):
     names: list[BatchNameEntry] = Field(..., min_length=1, max_length=50, description="List of names to screen (max 50)")
     threshold: float = Field(0.65, ge=0.0, le=1.0, description="Minimum match score")
+    exclude_dob_mismatch: bool = Field(
+        False, description="Drop matches whose known birth year contradicts an entry's date_of_birth")
 
     @field_validator("names")
     @classmethod
@@ -261,12 +290,19 @@ class BatchScreeningResultItem(BaseModel):
     query_name: str = Field(description="The name that was screened")
     match_count: int = Field(description="Number of matches found")
     matches: list[MatchResult] = Field(description="Matched PEP entities")
+    status: str = Field(
+        default="ok",
+        description="ok when the name was screened; error when screening this name failed. "
+                    "An error is NOT a clear result: the name must be screened again")
+    error: Optional[str] = Field(None, description="Why screening this name failed, when status is error")
 
 
 class BatchScreeningResponse(BaseModel):
     results: list[BatchScreeningResultItem]
     total_queries: int
     total_matches: int
+    failed_queries: int = Field(
+        default=0, description="Names that could not be screened (status error). Re-screen these")
     screening_id: str = Field(description="Unique ID for this batch screening")
     screened_at: str = Field(description="Timestamp of the screening (ISO 8601)")
     threshold: float = Field(description="Match threshold used")
@@ -285,6 +321,33 @@ class CountryInfo(BaseModel):
 class CountriesResponse(BaseModel):
     total_countries: int
     countries: list[CountryInfo]
+
+
+class CountryCoverage(BaseModel):
+    code: str = Field(description="ISO 3166-1 alpha-2 country code")
+    name: str = Field(description="Country name")
+    region: str = Field(description="African region")
+    total_peps: int = Field(description="Profiles held for this country")
+    active_peps: int = Field(description="Profiles currently holding a position")
+    tier_1: int = 0
+    tier_2: int = 0
+    tier_3: int = 0
+    active_tier_1: int = Field(description="Active tier 1 profiles (heads of state, ministers, top judges)")
+    with_date_of_birth_pct: float = Field(description="Share of profiles with a known date of birth (0-100)")
+    active_without_position_pct: float = Field(
+        description="Share of active profiles with no current position listed (0-100). "
+                    "Should be near zero; a high value signals a data fault")
+    last_updated: Optional[str] = Field(None, description="Most recent refresh of any profile (ISO 8601)")
+    flags: list[str] = Field(default=[], description="Data-quality warnings for this country")
+
+
+class CoverageResponse(BaseModel):
+    generated_at: str = Field(description="When these figures were computed (ISO 8601)")
+    total_countries: int
+    countries_flagged: int = Field(description="Countries with at least one data-quality warning")
+    last_scrape: Optional[dict] = Field(
+        None, description="Most recent scrape job: status, finished_at, records_processed")
+    countries: list[CountryCoverage]
 
 
 # ── Utility ──

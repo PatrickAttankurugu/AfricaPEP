@@ -26,16 +26,17 @@ This is the project's direction, kept honest and issue-linked. Items move as con
 
 **Matching depth**
 - Phonetic candidate retrieval index, so purely phonetic matches are not gated by trigram overlap
-- Published evaluation metrics for name matching (precision/recall on the QID-grounded harness)
+- Reduce false candidates between different people who share a surname or given name: the published evaluation (README, Matching Quality) shows this is the main precision gap
+- Score candidate retrieval and the resolver's full decision (date of birth, position), not only name pairs
 
 **Operations**
 - Shared-store (Redis) rate limiting so limits hold exactly across workers and restarts
-- Public per-country coverage dashboard
+- Public per-country coverage dashboard (the data is served by `GET /api/v1/coverage`; the dashboard itself is open)
 
 ## Later
 
 - Dataset distribution: versioned exports published to Kaggle and Hugging Face Datasets
-- Interoperability with the OpenSanctions ecosystem (FollowTheMoney entity format export)
+- Interoperability with the OpenSanctions ecosystem: FollowTheMoney export is implemented ([#51](https://github.com/PatrickAttankurugu/AfricaPEP/issues/51)); publishing the exports alongside releases is open
 - Sanctions and adverse-media adjacency: not in scope until PEP data quality is proven
 
 ## Non-goals

@@ -1,8 +1,17 @@
 """Shared pytest fixtures for the AfricaPEP test suite."""
 import sys
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
+
+# The unit suite runs without the Neo4j driver installed. Stub it here, once,
+# before any test module is collected. It used to be stubbed inside
+# test_sync.py, so tests that import the API passed or failed depending on
+# whether that file had been collected first.
+try:
+    import neo4j  # noqa: F401
+except ModuleNotFoundError:
+    sys.modules["neo4j"] = MagicMock()
 
 
 @pytest.fixture
@@ -44,18 +53,50 @@ def mock_neo4j():
 
 
 @pytest.fixture
-def client(mock_neo4j, mock_db):
+def api(mock_neo4j, mock_db, monkeypatch):
+    """The FastAPI app with every database handle replaced, order-independent.
+
+    Routers bind ``get_db`` and ``neo4j_client`` by name at import time, so
+    patching the source modules only works if the routers have not been
+    imported yet. That made the API tests pass or fail depending on which
+    test ran first. This fixture patches the names where they are used.
+
+    Yields a namespace: ``client`` (TestClient), ``db`` and ``neo4j`` (mocks).
+    """
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    from africapep.api import main
+    from africapep.api.limits import limiter
+    from africapep.api.routers import (
+        countries, coverage, graph, health, pep, screen, search,
+    )
+
+    for module in (screen, search, countries, coverage):
+        monkeypatch.setattr(module, "get_db", lambda: mock_db)
+    for module in (pep, graph, health):
+        monkeypatch.setattr(module, "neo4j_client", mock_neo4j)
+    monkeypatch.setattr(health, "pg_verify", lambda: True)
+
+    # Module-level caches and rate-limit counters outlive a single test.
+    monkeypatch.setitem(search._stats_cache, "data", None)
+    monkeypatch.setitem(countries._countries_cache, "data", None)
+    monkeypatch.setitem(coverage._coverage_cache, "data", None)
+    limiter.reset()
+
+    yield SimpleNamespace(
+        client=TestClient(main.app, raise_server_exceptions=False),
+        db=mock_db,
+        neo4j=mock_neo4j,
+    )
+    limiter.reset()
+
+
+@pytest.fixture
+def client(api):
     """Reusable FastAPI ``TestClient`` with mocked database connections."""
-    mock_neo4j_module = MagicMock()
-    mock_neo4j_module.Neo4jClient = MagicMock(return_value=mock_neo4j)
-    mock_neo4j_module.neo4j_client = mock_neo4j
-
-    with patch.dict(sys.modules, {"africapep.database.neo4j_client": mock_neo4j_module}):
-        with patch("africapep.database.postgres_client.get_db", return_value=mock_db):
-            from fastapi.testclient import TestClient
-            from africapep.api.main import app
-
-            yield TestClient(app)
+    return api.client
 
 
 # ── Sample data factories ──

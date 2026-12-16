@@ -4,7 +4,10 @@ The incremental resolver dedupes within a scrape run and (since the stable-id
 fix) collapses same-QID records. What remains are *cross-QID* duplicates -- two
 different Wikidata items that are the same human -- and no-QID records. This
 module scores Person pairs with calibrated Fellegi-Sunter match probabilities
-(Splink, DuckDB backend) and applies an AML-safe action policy.
+(Splink, DuckDB backend) and applies an AML-safe action policy. Since
+December 2026 a pair of two distinct QIDs is never auto-merged: it goes to the
+review queue, matching the incremental resolver's identity guard. Only pairs
+where at least one side has no QID can be merged automatically.
 
 Two layers, deliberately separated:
 - **Policy** (``classify_pair`` / ``is_corroborated`` / ``decide_pairs``): pure
@@ -60,6 +63,7 @@ def classify_pair(
     """Route a scored pair to an action under the AML-safe policy.
 
     - probability >= automerge_prob AND corroborated -> AUTO_MERGE
+      (``decide_pairs`` downgrades this to REVIEW for two distinct QIDs)
     - probability >= review_prob (incl. high-prob but uncorroborated) -> REVIEW
     - otherwise -> IGNORE
     """
@@ -97,6 +101,12 @@ def is_corroborated(row_a: dict, row_b: dict) -> bool:
     return False
 
 
+def distinct_qids(id_a: str, id_b: str) -> bool:
+    """True when both node ids derive from Wikidata QIDs and the QIDs differ."""
+    return (id_a.startswith("wd:") and id_b.startswith("wd:")
+            and id_a != id_b)
+
+
 def decide_pairs(pairs, rows_by_id, **thresholds) -> list[PairDecision]:
     """Classify scored pairs into actions.
 
@@ -111,6 +121,11 @@ def decide_pairs(pairs, rows_by_id, **thresholds) -> list[PairDecision]:
         row_b = rows_by_id.get(id_b, {})
         corro = is_corroborated(row_a, row_b)
         action = classify_pair(prob, corro, **thresholds)
+        if action == PairAction.AUTO_MERGE and distinct_qids(id_a, id_b):
+            # Wikidata holds these as two people. Same identity guard as the
+            # incremental resolver: never merge automatically. A reviewer can
+            # still confirm a genuine Wikidata duplicate and fix it upstream.
+            action = PairAction.REVIEW
         decisions.append(PairDecision(id_a, id_b, float(prob), corro, action))
     return decisions
 

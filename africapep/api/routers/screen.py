@@ -1,5 +1,5 @@
-"""POST /api/v1/screen — fuzzy name screening against PEP database.
-POST /api/v1/screen/batch — batch screening for multiple names.
+"""POST /api/v1/screen: fuzzy name screening against PEP database.
+POST /api/v1/screen/batch: batch screening for multiple names.
 """
 import asyncio
 import hashlib
@@ -11,9 +11,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError, InterfaceError
+from africapep.pipeline.dob import MISMATCH, compare_dob, dob_rank
 from africapep.pipeline.scoring import name_match_components
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 import structlog
 
 from africapep.api.schemas import (
@@ -22,6 +21,7 @@ from africapep.api.schemas import (
     BatchScreeningRequest, BatchScreeningResponse, BatchScreeningResultItem,
     tier_to_risk_level, country_flag,
 )
+from africapep.api.limits import limiter
 from africapep.config import settings
 from africapep.database.postgres_client import get_db
 
@@ -33,8 +33,9 @@ def _maybe_hash_name(name: str) -> str:
     if settings.hash_screening_queries:
         return hashlib.sha256(name.encode()).hexdigest()
     return name
+
+
 router = APIRouter()
-limiter = Limiter(key_func=get_remote_address)
 
 
 @router.post("/screen", response_model=ScreeningResponse)
@@ -43,7 +44,11 @@ async def screen_name(body: ScreeningRequest, request: Request):
     """Screen a name against the PEP database using fuzzy matching.
 
     Uses PostgreSQL pg_trgm similarity for initial candidate retrieval,
-    then re-ranks results with rapidfuzz token_sort_ratio.
+    then re-ranks with the best of orthographic and phonetic similarity.
+
+    Supply ``date_of_birth`` to have each match marked as confirmed
+    (``exact``), plausible (``year``), contradicted (``mismatch``) or
+    unverifiable (``unknown``) in ``explanation.dob_match``.
 
     Rate limit: 60 requests per minute.
     """
@@ -58,16 +63,17 @@ async def screen_name(body: ScreeningRequest, request: Request):
 
     try:
         matches = await asyncio.to_thread(
-            _find_matches, body.name, body.country, body.threshold
+            _find_matches, body.name, body.country, body.threshold,
+            body.date_of_birth, body.exclude_dob_mismatch,
         )
     except (OperationalError, InterfaceError) as e:
-        log.error("screening_db_unavailable", query=body.name, error=str(e))
+        log.error("screening_db_unavailable", query=_maybe_hash_name(body.name), error=str(e))
         raise HTTPException(
             status_code=503,
             detail="Database is temporarily unavailable. Please try again later.",
         )
     except Exception as e:
-        log.error("screening_failed", query=body.name, error=str(e))
+        log.error("screening_failed", query=_maybe_hash_name(body.name), error=str(e))
         raise HTTPException(status_code=500, detail="Screening failed")
 
     # Log the screening (non-critical, don't fail if this errors)
@@ -92,45 +98,49 @@ async def screen_batch(body: BatchScreeningRequest, request: Request):
 
     Rate limit: 20 requests per minute.
     """
-    if len(body.names) > 50:
-        return JSONResponse(
-            status_code=400,
-            content={
-                "detail": "Maximum 50 names per batch request.",
-                "code": "BATCH_SIZE_EXCEEDED",
-            },
-        )
-
     results = []
     total_matches = 0
+    failed_queries = 0
 
     for entry in body.names:
         screening_id = str(uuid.uuid4())
+        status, error = "ok", None
 
         try:
             matches = await asyncio.to_thread(
-                _find_matches, entry.name, entry.country, body.threshold
+                _find_matches, entry.name, entry.country, body.threshold,
+                entry.date_of_birth, body.exclude_dob_mismatch,
             )
         except (OperationalError, InterfaceError) as e:
-            log.error("batch_screening_db_unavailable", query=entry.name, error=str(e))
+            log.error("batch_screening_db_unavailable",
+                      query=_maybe_hash_name(entry.name), error=str(e))
             raise HTTPException(
                 status_code=503,
                 detail="Database is temporarily unavailable. Please try again later.",
             )
         except Exception as e:
-            log.error("batch_screening_failed", query=entry.name, error=str(e))
-            # For batch, include an empty result rather than failing entirely
+            log.error("batch_screening_failed",
+                      query=_maybe_hash_name(entry.name), error=str(e))
+            # One bad name does not fail the batch, but it must not read as a
+            # clear result either. An empty match list with no marker is
+            # indistinguishable from "screened, no PEP found", which is the
+            # most dangerous thing a screening API can say by accident.
             matches = []
+            status, error = "error", "Screening failed for this name. Screen it again."
+            failed_queries += 1
 
         total_matches += len(matches)
 
-        # Log each screening (non-critical)
-        await asyncio.to_thread(_log_screening, screening_id, entry.name, matches)
+        if status == "ok":
+            # Log each screening (non-critical)
+            await asyncio.to_thread(_log_screening, screening_id, entry.name, matches)
 
         results.append(BatchScreeningResultItem(
             query_name=entry.name,
             match_count=len(matches),
             matches=matches,
+            status=status,
+            error=error,
         ))
 
     batch_screening_id = str(uuid.uuid4())
@@ -140,6 +150,7 @@ async def screen_batch(body: BatchScreeningRequest, request: Request):
         results=results,
         total_queries=len(body.names),
         total_matches=total_matches,
+        failed_queries=failed_queries,
         screening_id=batch_screening_id,
         screened_at=batch_screened_at,
         threshold=body.threshold,
@@ -147,17 +158,23 @@ async def screen_batch(body: BatchScreeningRequest, request: Request):
 
 
 def _find_matches(query_name: str, country: str = None,
-                  threshold: float = 0.75) -> list[MatchResult]:
+                  threshold: float = 0.75, date_of_birth: str = None,
+                  exclude_dob_mismatch: bool = False) -> list[MatchResult]:
     """Query PostgreSQL for candidate matches, then re-rank with rapidfuzz."""
 
-    # Build SQL query using pg_trgm similarity
+    # Candidates: trigram-similar primary names, plus any profile carrying the
+    # query as an exact alias. Without the alias arm, a person whose stored
+    # variant equals the query was never retrieved when their primary name
+    # shared too few trigrams with it.
     sql = """
         SELECT id, neo4j_id, full_name, name_variants, date_of_birth,
                nationality, pep_tier, is_active_pep, current_positions,
                first_seen, last_seen,
-               similarity(full_name, :query) AS trgm_score
+               similarity(full_name, :query) AS trgm_score,
+               (name_variants @> ARRAY[CAST(:query AS text)]) AS alias_hit
         FROM pep_profiles
-        WHERE similarity(full_name, :query) > :min_sim
+        WHERE (similarity(full_name, :query) > :min_sim
+               OR name_variants @> ARRAY[CAST(:query AS text)])
     """
     params = {"query": query_name, "min_sim": max(0.1, threshold - 0.3)}
 
@@ -165,7 +182,7 @@ def _find_matches(query_name: str, country: str = None,
         sql += " AND (nationality = :country OR country = :country)"
         params["country"] = country.upper()
 
-    sql += " ORDER BY trgm_score DESC LIMIT 50"
+    sql += " ORDER BY alias_hit DESC, trgm_score DESC LIMIT 50"
 
     matches = []
 
@@ -180,8 +197,9 @@ def _find_matches(query_name: str, country: str = None,
             # pre-filter above still gates which rows reach this re-rank; a
             # purely phonetic match with low trigram overlap may never appear
             # here -- widening candidate retrieval (phonetic index) is deferred.
-            primary_score = name_match_components(query_name, row.full_name).best
-            name_scores = [primary_score]
+            best_components = name_match_components(query_name, row.full_name)
+            primary_score = best_components.best
+            best_score = primary_score
             matched_variant = None
 
             # Also check against name variants
@@ -189,14 +207,18 @@ def _find_matches(query_name: str, country: str = None,
             if row.name_variants:
                 for variant in row.name_variants:
                     aliases.append(variant)
-                    score = name_match_components(query_name, variant).best
-                    if score > primary_score:
-                        name_scores.append(score)
+                    components = name_match_components(query_name, variant)
+                    if components.best > best_score:
+                        best_score = components.best
+                        best_components = components
                         matched_variant = variant
 
-            best_score = max(name_scores)
-
             if best_score < threshold:
+                continue
+
+            dob = str(row.date_of_birth) if row.date_of_birth else None
+            dob_match = compare_dob(date_of_birth, dob)
+            if exclude_dob_mismatch and dob_match == MISMATCH:
                 continue
 
             pep_tier = row.pep_tier or 2
@@ -221,10 +243,12 @@ def _find_matches(query_name: str, country: str = None,
                 best_variant_score=round(best_score, 4),
                 method="orthographic_phonetic_best",
                 matched_variant=matched_variant,
+                orthographic=round(best_components.orthographic, 4),
+                phonetic=round(best_components.phonetic, 4),
+                dob_match=dob_match,
             )
 
             # Format dates
-            dob = str(row.date_of_birth) if row.date_of_birth else None
             first_seen = row.first_seen.isoformat() if hasattr(row, 'first_seen') and row.first_seen else None
             last_seen = row.last_seen.isoformat() if hasattr(row, 'last_seen') and row.last_seen else None
 
@@ -248,8 +272,8 @@ def _find_matches(query_name: str, country: str = None,
                 explanation=explanation,
             ))
 
-    # Sort by score descending
-    matches.sort(key=lambda m: m.match_score, reverse=True)
+    # Date-of-birth agreement first (when a DOB was supplied), then score.
+    matches.sort(key=lambda m: (dob_rank(m.explanation.dob_match), -m.match_score))
     return matches[:20]
 
 

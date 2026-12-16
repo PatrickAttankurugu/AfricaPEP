@@ -1,4 +1,4 @@
-# Splink probabilistic dedup pass — design
+# Splink probabilistic dedup pass: design
 
 **Date:** 2026-06-21
 **Status:** Approved for implementation
@@ -10,7 +10,7 @@ position 0.2) and a magic 0.85 threshold. After the QID-stable-id fix, same-QID
 records dedupe correctly, but **cross-QID duplicates** (two different Wikidata
 items that are the same human) and no-QID records are never linked. The hand-tuned
 gate gives no calibrated probability, so the merge/no-merge line is unprincipled
-and unauditable — a poor fit for an AML product.
+and unauditable: a poor fit for an AML product.
 
 ## Goal
 
@@ -75,12 +75,12 @@ Postgres pep_profiles (or CSV dump)
   - `position` (top current title+institution): fuzzy / else.
 - **Training (the part the smoke test showed is fragile):**
   1. `estimate_probability_two_random_records_match(deterministic_rules, recall)`
-     — set the prior instead of leaving the 0.0001 default.
+     Set the prior instead of leaving the 0.0001 default.
   2. `estimate_u_using_random_sampling(max_pairs=1e6)`.
-  3. EM with **column-fixing** blocking rules — one EM run per fixed column so the
+  3. EM with **column-fixing** blocking rules: one EM run per fixed column so the
      others' m-values are observed: `block_on("date_of_birth")` and
      `block_on("phonetic_surname")`. (A single naive EM rule leaves `full_name`
-     untrained — confirmed in API smoke test.)
+     untrained: confirmed in API smoke test.)
 - **Calibration check:** report match-probability separation on the QID-labeled
   pairs from `tests/fixtures/name_match_pairs.json` (ties into the eval harness):
   same-person pairs should score high, different-person low.
@@ -91,7 +91,7 @@ Postgres pep_profiles (or CSV dump)
 match_probability)` plus the row attributes needed for corroboration:
 
 - `probability ≥ 0.99` **and** corroboration (exact DOB match **or** position
-  match ≥ 0.85 — reuses the resolver's corroboration rule) → **AUTO_MERGE**.
+  match ≥ 0.85: reuses the resolver's corroboration rule) → **AUTO_MERGE**.
 - `0.90 ≤ probability < 0.99`, or ≥0.99 without corroboration → **REVIEW**.
 - `< 0.90` → **IGNORE**.
 

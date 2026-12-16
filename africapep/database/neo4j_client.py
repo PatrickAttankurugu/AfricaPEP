@@ -191,6 +191,8 @@ class Neo4jClient:
         MERGE (s:SourceRecord {id: row.id})
         SET s.source_url = row.source_url,
             s.source_type = row.source_type,
+            s.first_scraped_at = coalesce(s.first_scraped_at, s.scraped_at,
+                                          datetime(row.scraped_at)),
             s.scraped_at = datetime(row.scraped_at),
             s.raw_text = row.raw_text,
             s.country = row.country
@@ -374,13 +376,18 @@ class Neo4jClient:
     # ── Graph read operations ──
 
     def get_person(self, person_id: str) -> dict:
+        # Pattern comprehensions collect positions and sources independently.
+        # Chained OPTIONAL MATCHes multiplied them (positions x sources rows)
+        # before DISTINCT collapsed the result, so a person with 5 positions
+        # and 50 source nodes cost 250 rows per lookup.
         query = """
         MATCH (p:Person {id: $id})
-        OPTIONAL MATCH (p)-[hp:HELD_POSITION]->(pos:Position)
-        OPTIONAL MATCH (pos)-[:AT_ORGANISATION]->(org:Organisation)
-        OPTIONAL MATCH (p)-[:SOURCED_FROM]->(src:SourceRecord)
-        RETURN p, collect(DISTINCT {position: pos, org: org, held: hp}) AS positions,
-               collect(DISTINCT src) AS sources
+        RETURN p,
+               [(p)-[hp:HELD_POSITION]->(pos:Position) |
+                   {position: pos, held: hp,
+                    org: head([(pos)-[:AT_ORGANISATION]->(o:Organisation) | o])}
+               ] AS positions,
+               [(p)-[:SOURCED_FROM]->(src:SourceRecord) | src] AS sources
         """
         return self.run(query, {"id": person_id})
 

@@ -1,10 +1,11 @@
-"""GET /api/v1/pep/{id}/graph — relationship graph for D3.js/vis.js rendering."""
+"""GET /api/v1/pep/{id}/graph: relationship graph for D3.js/vis.js rendering."""
 import asyncio
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 import structlog
 
 from africapep.api.schemas import GraphResponse, GraphNode, GraphEdge
+from africapep.api.limits import limiter
 from africapep.database.neo4j_client import neo4j_client
 
 log = structlog.get_logger()
@@ -12,28 +13,27 @@ router = APIRouter()
 
 
 @router.get("/pep/{pep_id}/graph", response_model=GraphResponse)
-async def get_pep_graph(pep_id: str):
+@limiter.limit("120/minute")
+async def get_pep_graph(request: Request, pep_id: str):
     """Get person + all connected nodes as JSON graph suitable for D3.js/vis.js.
 
     Returns nodes (person, positions, organisations, family, associates)
     and edges (relationships between them).
     """
-    # Comprehensive graph query
+    # Each neighbourhood is collected independently with a pattern
+    # comprehension. Six chained OPTIONAL MATCHes multiplied the row count
+    # (positions x family x associates x sources) before DISTINCT, and the
+    # source nodes were fetched but never used.
     query = """
     MATCH (p:Person {id: $id})
-    OPTIONAL MATCH (p)-[r1:HELD_POSITION]->(pos:Position)
-    OPTIONAL MATCH (pos)-[:AT_ORGANISATION]->(org:Organisation)
-    OPTIONAL MATCH (p)-[r2:FAMILY_OF]->(fam:Person)
-    OPTIONAL MATCH (p)-[r3:ASSOCIATED_WITH]->(assoc:Person)
-    OPTIONAL MATCH (p)-[:CITIZEN_OF]->(country:Country)
-    OPTIONAL MATCH (p)-[:SOURCED_FROM]->(src:SourceRecord)
     RETURN p,
-           collect(DISTINCT {pos: pos, held: r1}) AS positions,
-           collect(DISTINCT org) AS orgs,
-           collect(DISTINCT {person: fam, rel: r2}) AS family,
-           collect(DISTINCT {person: assoc, rel: r3}) AS associates,
-           collect(DISTINCT country) AS countries,
-           collect(DISTINCT src) AS sources
+           [(p)-[r1:HELD_POSITION]->(pos:Position) |
+               {pos: pos, held: r1,
+                org: head([(pos)-[:AT_ORGANISATION]->(o:Organisation) | o])}
+           ] AS positions,
+           [(p)-[r2:FAMILY_OF]->(fam:Person) | {person: fam, rel: r2}] AS family,
+           [(p)-[r3:ASSOCIATED_WITH]->(assoc:Person) | {person: assoc, rel: r3}] AS associates,
+           [(p)-[:CITIZEN_OF]->(country:Country) | country] AS countries
     """
 
     results = await asyncio.to_thread(neo4j_client.run, query, {"id": pep_id})
@@ -61,17 +61,22 @@ async def get_pep_graph(pep_id: str):
     ))
     seen_ids.add(person_node_id)
 
-    # Position nodes
+    # Position nodes, each with the organisation it sits in
     for pos_data in record.get("positions", []):
         pos = pos_data.get("pos")
-        if pos and pos.get("id") and pos["id"] not in seen_ids:
+        if not pos or not pos.get("id"):
+            continue
+        held = pos_data.get("held") or {}
+        if pos["id"] not in seen_ids:
             nodes.append(GraphNode(
                 id=pos["id"],
-                label=pos.get("title", ""),
+                label=pos.get("title") or "",
                 type="Position",
                 properties={
                     "institution": pos.get("institution"),
-                    "is_current": pos.get("is_current"),
+                    # From the relationship: the node is shared by every
+                    # holder of the office, so its own flag is meaningless.
+                    "is_current": held.get("is_current"),
                 },
             ))
             seen_ids.add(pos["id"])
@@ -79,19 +84,28 @@ async def get_pep_graph(pep_id: str):
                 source=person_node_id,
                 target=pos["id"],
                 type="HELD_POSITION",
-                properties={},
+                properties={
+                    "start_date": str(held.get("start_date")) if held.get("start_date") else None,
+                    "end_date": str(held.get("end_date")) if held.get("end_date") else None,
+                    "is_current": held.get("is_current"),
+                },
             ))
 
-    # Organisation nodes
-    for org in record.get("orgs", []):
-        if org and org.get("id") and org["id"] not in seen_ids:
-            nodes.append(GraphNode(
-                id=org["id"],
-                label=org.get("name", ""),
-                type="Organisation",
-                properties={"org_type": org.get("org_type")},
-            ))
-            seen_ids.add(org["id"])
+        org = pos_data.get("org")
+        if org and org.get("id"):
+            if org["id"] not in seen_ids:
+                nodes.append(GraphNode(
+                    id=org["id"],
+                    label=org.get("name") or "",
+                    type="Organisation",
+                    properties={"org_type": org.get("org_type")},
+                ))
+                seen_ids.add(org["id"])
+            # Organisation nodes used to be returned with no edge at all, so
+            # they floated unconnected in the rendered graph.
+            edge = GraphEdge(source=pos["id"], target=org["id"], type="AT_ORGANISATION")
+            if edge not in edges:
+                edges.append(edge)
 
     # Family connections
     for fam_data in record.get("family", []):

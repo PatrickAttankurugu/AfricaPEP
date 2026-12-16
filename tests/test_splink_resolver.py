@@ -184,3 +184,29 @@ def test_splink_does_not_merge_different_non_latin_names():
     # No pair among the three DIFFERENT Arabic names may be linked.
     for pair in [("wd:Q1", "wd:Q2"), ("wd:Q1", "wd:Q3"), ("wd:Q2", "wd:Q3")]:
         assert pair not in matched, f"different Arabic names must not merge: {pair}"
+
+
+def test_distinct_qids_are_never_auto_merged():
+    """Mohammed V and Mohammed VI share an office, so position corroborates
+    the name, but Wikidata holds them as two people. Same rule as the
+    incremental resolver: distinct QIDs never auto-merge. They go to review,
+    where a genuine Wikidata duplicate can be fixed at the source."""
+    rows = {
+        "wd:Q193874": {"date_of_birth": "1909-08-10", "position": "King of Morocco @ Morocco"},
+        "wd:Q57553": {"date_of_birth": "1963-08-21", "position": "King of Morocco @ Morocco"},
+    }
+    decisions = decide_pairs([("wd:Q193874", "wd:Q57553", 0.999)], rows,
+                             automerge_prob=0.99, review_prob=0.90)
+    assert decisions[0].corroborated is True
+    assert decisions[0].action == PairAction.REVIEW
+
+
+def test_record_without_qid_can_still_auto_merge_into_qid_record():
+    rows = {
+        "wd:Q1": {"date_of_birth": "1950-01-01", "position": "Minister @ Govt"},
+        "3f1c2a54-0000-0000-0000-000000000000": {"date_of_birth": "1950-01-01",
+                                                 "position": "Minister @ Govt"},
+    }
+    decisions = decide_pairs([("wd:Q1", "3f1c2a54-0000-0000-0000-000000000000", 0.999)],
+                             rows, automerge_prob=0.99, review_prob=0.90)
+    assert decisions[0].action == PairAction.AUTO_MERGE

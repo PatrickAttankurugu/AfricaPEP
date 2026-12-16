@@ -1,8 +1,9 @@
-"""GET /health — system health check."""
+"""GET /health: system health check."""
 import asyncio
 
 from fastapi import APIRouter
 
+from africapep import __version__
 from africapep.api.schemas import HealthResponse
 from africapep.database.neo4j_client import neo4j_client
 from africapep.database.postgres_client import verify_connectivity as pg_verify
@@ -26,5 +27,5 @@ async def health_check():
         status=overall,
         neo4j=neo4j_status,
         postgres=pg_status,
-        version="1.1.0",
+        version=__version__,
     )
