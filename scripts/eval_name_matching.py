@@ -12,13 +12,17 @@ policy:
   - a precision-recall curve across thresholds,
   - merge-precision: of pairs a merge rule would auto-merge, the fraction that
     are truly the same person. Compares the name-only orthographic merge gate
-    against a phonetic-alone gate, showing why resolution requires corroboration
-    (phonetic alone is lower-precision).
+    against a phonetic-alone gate. On the current fixture neither is precise
+    enough to merge on by itself, which is why resolution requires a second
+    signal.
 
 Run:
     python -m scripts.eval_name_matching                 # built-in fixture set
     python -m scripts.eval_name_matching pairs.json      # custom labeled pairs
-where pairs.json is a list of {"a": str, "b": str, "same": bool}.
+where pairs.json is a list of {"a": str, "b": str, "same": bool}. Optional keys:
+"category" (reported per category) and "scored" (false leaves the pair out).
+The committed fixture is built by scripts/build_eval_pairs.py, which records
+the labelling rule for every pair.
 """
 from __future__ import annotations
 
@@ -46,6 +50,7 @@ class Pair:
     a: str
     b: str
     same: bool
+    category: str = ""
 
 
 @dataclass
@@ -112,15 +117,42 @@ def _pr_curve(pairs: list[Pair], score_fn) -> list[tuple[float, float, float]]:
     return out
 
 
-def builtin_pairs() -> list[Pair]:
-    """Load the committed fixture pairs shared with the regression test."""
-    fixture = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "tests", "fixtures", "name_match_pairs.json",
-    )
-    with open(fixture, encoding="utf-8") as f:
+FIXTURE = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "tests", "fixtures", "name_match_pairs.json",
+)
+
+
+def load_pairs(path: str = FIXTURE, include_unscored: bool = False) -> list[Pair]:
+    """Load labelled pairs. Pairs marked ``"scored": false`` are left out.
+
+    See scripts/build_eval_pairs.py for how each pair was labelled and why
+    some are set aside as uncertain.
+    """
+    with open(path, encoding="utf-8") as f:
         data = json.load(f)
-    return [Pair(d["a"], d["b"], d["same"]) for d in data]
+    return [Pair(d["a"], d["b"], d["same"], d.get("category", ""))
+            for d in data if include_unscored or d.get("scored", True)]
+
+
+def builtin_pairs() -> list[Pair]:
+    """Load the committed scored fixture pairs shared with the regression test."""
+    return load_pairs()
+
+
+def category_recall(pairs: list[Pair], threshold: float = SCREENING_THRESHOLD) -> dict:
+    """Per-category accuracy of the screening rule (best score >= threshold).
+
+    For match categories this is recall; for non-match categories it is the
+    share correctly kept apart (1 - false positive rate).
+    """
+    out: dict[tuple[str, bool], tuple[int, int]] = {}
+    for p in pairs:
+        pred = name_match_components(p.a, p.b).best >= threshold
+        key = (p.category, p.same)
+        ok, n = out.get(key, (0, 0))
+        out[key] = (ok + (pred == p.same), n + 1)
+    return out
 
 
 def _print_metrics(label: str, m: Metrics) -> None:
@@ -133,12 +165,10 @@ def main() -> None:
     parser.add_argument("pairs", nargs="?", help="JSON file of labeled pairs")
     args = parser.parse_args()
 
-    if args.pairs:
-        with open(args.pairs, encoding="utf-8") as f:
-            data = json.load(f)
-        pairs = [Pair(d["a"], d["b"], d["same"]) for d in data]
-    else:
-        pairs = builtin_pairs()
+    pairs = load_pairs(args.pairs) if args.pairs else builtin_pairs()
+    if not args.pairs:
+        unscored = len(load_pairs(include_unscored=True)) - len(pairs)
+        print(f"Fixture: {FIXTURE}\n{unscored} uncertain pairs set aside (not scored)")
 
     pos = sum(1 for p in pairs if p.same)
     print(f"Evaluating {len(pairs)} pairs ({pos} same, {len(pairs) - pos} different)\n")
@@ -156,7 +186,15 @@ def main() -> None:
     print("\nMerge gates (precision-first):")
     _print_metrics("orthographic >= 0.85", res["merge_orthographic"])
     _print_metrics("phonetic-alone >= 0.90", res["merge_phonetic_alone"])
-    print("  -> phonetic-alone precision is why resolution requires corroboration.")
+    print("  -> neither name signal alone is precise enough to merge on; the resolver")
+    print("     requires distinct QIDs to stay apart and a second signal (DOB, position).")
+
+    if any(p.category for p in pairs):
+        print("\nScreening rule by category (correct / n):")
+        for (cat, same), (ok, n) in sorted(category_recall(pairs).items(),
+                                           key=lambda kv: (not kv[0][1], kv[0][0])):
+            kind = "match" if same else "non-match"
+            print(f"  {cat:24} {kind:9} {ok:3d}/{n:<3d} ({ok / n:.2f})")
 
     print("\nPR curve (orthographic+phonetic best):")
     for t, p, r in _pr_curve(pairs, lambda a, b: name_match_components(a, b).best):
