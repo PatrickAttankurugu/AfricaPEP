@@ -182,7 +182,7 @@ def classify_pep_tier(title: str, institution: str = "") -> int:
             return 3
 
     # Default: if we have any title or institution, classify as tier 2
-    # (conservative approach — better to over-classify than miss)
+    # (conservative approach: better to over-classify than miss)
     if title_lower or inst_lower:
         log.debug("tier_default", tier=2, title=title, institution=institution)
         return 2

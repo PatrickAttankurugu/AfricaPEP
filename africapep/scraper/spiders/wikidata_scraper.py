@@ -2,7 +2,7 @@
 
 Pulls verified politician data from Wikidata's public SPARQL endpoint.
 Each person has referenced sources (Wikipedia, government sites, etc.).
-This is the primary data source — fixture data is only a fallback.
+This is the primary data source: fixture data is only a fallback.
 
 Usage:
     scraper = WikidataScraper(country_code="NG")

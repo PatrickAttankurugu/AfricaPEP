@@ -11,7 +11,7 @@ These cover defects observed in production in November 2026:
 - A repeat term of the same office was dropped as a duplicate, losing the
   current term when the ended one was seen first.
 - SourceRecord ids were random, so every flush minted a new provenance node
-  per row (29.7 million source rows for 52 thousand profiles).
+  per row (29.7 million source rows for 48,000+ profiles).
 """
 from datetime import datetime, timezone
 from unittest.mock import MagicMock

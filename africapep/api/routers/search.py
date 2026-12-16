@@ -1,5 +1,5 @@
-"""GET /api/v1/search — full-text search with filters.
-GET /api/v1/stats — database statistics.
+"""GET /api/v1/search: full-text search with filters.
+GET /api/v1/stats: database statistics.
 """
 
 import asyncio

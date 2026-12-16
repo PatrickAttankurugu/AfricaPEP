@@ -4,7 +4,7 @@ Run with: python -m africapep.database.seed
 
 Pulls verified politician data from Wikidata's SPARQL endpoint
 for all 54 African countries. Entity resolver deduplicates records.
-Idempotent — safe to run multiple times.
+Idempotent: safe to run multiple times.
 """
 import time
 

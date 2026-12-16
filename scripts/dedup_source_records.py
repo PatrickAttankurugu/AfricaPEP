@@ -2,7 +2,7 @@
 
 Until November 2026 the Neo4j to PostgreSQL sync inserted every SourceRecord
 node on every run under a fresh random primary key, so the table grew by the
-whole graph each sync: 29.7 million rows for 52 thousand profiles, and a
+whole graph each sync: 29.7 million rows for 48,000+ profiles, and a
 /stats COUNT(*) that took about 30 seconds. The sync is now idempotent (one
 row per ``neo4j_id``), which stops NEW duplication but leaves the old copies
 in place. This script removes them.

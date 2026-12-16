@@ -1,5 +1,5 @@
-"""POST /api/v1/screen — fuzzy name screening against PEP database.
-POST /api/v1/screen/batch — batch screening for multiple names.
+"""POST /api/v1/screen: fuzzy name screening against PEP database.
+POST /api/v1/screen/batch: batch screening for multiple names.
 """
 import asyncio
 import hashlib

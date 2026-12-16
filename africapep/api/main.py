@@ -36,14 +36,14 @@ app = FastAPI(
     description=(
         "## African Politically Exposed Persons (PEP) Database\n\n"
         "Open-source PEP screening API covering all **54 African Union member states**. "
-        "Built from scratch using web scrapers, NLP pipelines, and entity resolution — "
+        "Built from scratch using web scrapers, NLP pipelines, and entity resolution: "
         "no third-party PEP data providers.\n\n"
         "### Key Features\n"
-        "- **Name Screening** — Fuzzy match names against 48,000+ PEP profiles\n"
-        "- **Batch Screening** — Screen up to 50 names in a single request\n"
-        "- **Full-text Search** — Search by name, country, tier, and active status\n"
-        "- **FATF-aligned Tiers** — Tier 1 (heads of state), Tier 2 (MPs/judges), Tier 3 (local officials)\n"
-        "- **Dual Database** — Neo4j graph + PostgreSQL for fast search\n"
+        "- **Name Screening**: Fuzzy match names against 48,000+ PEP profiles\n"
+        "- **Batch Screening**: Screen up to 50 names in a single request\n"
+        "- **Full-text Search**: Search by name, country, tier, and active status\n"
+        "- **FATF-aligned Tiers**: Tier 1 (heads of state), Tier 2 (MPs/judges), Tier 3 (local officials)\n"
+        "- **Dual Database**: Neo4j graph + PostgreSQL for fast search\n"
     ),
     version=__version__,
     docs_url=None if is_production else "/docs",

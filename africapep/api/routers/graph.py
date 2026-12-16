@@ -1,4 +1,4 @@
-"""GET /api/v1/pep/{id}/graph — relationship graph for D3.js/vis.js rendering."""
+"""GET /api/v1/pep/{id}/graph: relationship graph for D3.js/vis.js rendering."""
 import asyncio
 
 from fastapi import APIRouter, HTTPException, Request

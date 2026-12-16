@@ -13,7 +13,7 @@ A clear, one-sentence description of what needs to be done.
 Why this matters and how it fits into the project.
 
 **Files to modify**
-- `path/to/file.py` — what to change here
+- `path/to/file.py`: what to change here
 
 **Acceptance criteria**
 - [ ] Criterion 1

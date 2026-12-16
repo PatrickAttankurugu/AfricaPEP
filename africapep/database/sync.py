@@ -130,7 +130,7 @@ def _sync_sources() -> int:
     Idempotent and incremental. The previous version inserted every node on
     every run under a fresh uuid4 primary key, so ``ON CONFLICT DO NOTHING``
     never fired and the table grew by the whole graph each sync (29.7 million
-    rows for 52 thousand profiles by November 2026).
+    rows for 48,000+ profiles by November 2026).
 
     Only nodes scraped since shortly before the newest row already mirrored
     are read (see ``_SOURCE_SYNC_OVERLAP``), so a routine sync touches one

@@ -1,4 +1,4 @@
-"""GET /api/v1/countries — list all supported African countries with PEP counts."""
+"""GET /api/v1/countries: list all supported African countries with PEP counts."""
 import asyncio
 import time as _time
 

@@ -26,7 +26,8 @@ This is the project's direction, kept honest and issue-linked. Items move as con
 
 **Matching depth**
 - Phonetic candidate retrieval index, so purely phonetic matches are not gated by trigram overlap
-- Published evaluation metrics for name matching (precision/recall on the QID-grounded harness)
+- Reduce false candidates between different people who share a surname or given name: the published evaluation (README, Matching Quality) shows this is the main precision gap
+- Score candidate retrieval and the resolver's full decision (date of birth, position), not only name pairs
 
 **Operations**
 - Shared-store (Redis) rate limiting so limits hold exactly across workers and restarts

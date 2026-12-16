@@ -1,12 +1,12 @@
-# AfricaPEP — African Politically Exposed Persons Database
+# AfricaPEP: African Politically Exposed Persons Database
 
 [![CI](https://github.com/PatrickAttankurugu/AfricaPEP/actions/workflows/ci.yml/badge.svg)](https://github.com/PatrickAttankurugu/AfricaPEP/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![Docker](https://img.shields.io/badge/docker-compose-blue.svg)](https://docs.docker.com/compose/)
-[![Tests](https://img.shields.io/badge/tests-170%2B-brightgreen.svg)](#running-tests)
-[![Countries](https://img.shields.io/badge/countries-54-orange.svg)](#database-coverage)
-[![PEPs](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi-pep.102-37-18-200.sslip.io%2Fapi%2Fv1%2Fstats&query=%24.total_peps&label=PEP%20profiles&color=8A2BE2)](#database-coverage)
+[![Tests](https://img.shields.io/badge/tests-300%2B-brightgreen.svg)](#running-tests)
+[![Countries](https://img.shields.io/badge/countries-54-orange.svg)](#data-source)
+[![PEPs](https://img.shields.io/badge/PEP%20profiles-48%2C000%2B-8A2BE2.svg)](#data-source)
 [![Contributing](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 A production-grade, open-source PEP (Politically Exposed Persons) database covering **all 54 African Union member states**. Built for KYC/AML compliance teams who need reliable PEP screening without expensive third-party data subscriptions.
@@ -22,13 +22,13 @@ A production-grade, open-source PEP (Politically Exposed Persons) database cover
 
 ## Why AfricaPEP?
 
-- **48,000+ verified PEP profiles** — Sourced from Wikidata's community-maintained, referenced database
-- **Complete African coverage** — All 54 AU member states
-- **Free and open source** — No licensing fees, no API quotas, no vendor lock-in
-- **Graph-powered** — Neo4j captures PEP relationships, family ties, and political networks
-- **Fuzzy matching** — pg_trgm + rapidfuzz catches name variations, transliterations, and misspellings
-- **FATF-compliant** — Tier 1/2/3 classification per FATF Recommendation 12
-- **Full audit trail** — Every screening logged, every data point traceable to its source
+- **48,000+ verified PEP profiles**: Sourced from Wikidata's community-maintained, referenced database
+- **Complete African coverage**: All 54 AU member states
+- **Free and open source**: No licensing fees, no API quotas, no vendor lock-in
+- **Graph-powered**: Neo4j captures PEP relationships, family ties, and political networks
+- **Fuzzy matching**: pg_trgm + rapidfuzz catches name variations, transliterations, and misspellings
+- **FATF-compliant**: Tier 1/2/3 classification per FATF Recommendation 12
+- **Full audit trail**: Every screening logged, every data point traceable to its source
 
 ## Data Source
 
@@ -48,7 +48,7 @@ The scraper queries Wikidata's public SPARQL endpoint for all persons who hold o
 - Ambassadors
 - Political party leaders
 
-**Re-seeding pulls fresh data** — run `python -m africapep.database.seed` anytime to get the latest from Wikidata.
+**Re-seeding pulls fresh data**: run `python -m africapep.database.seed` anytime to get the latest from Wikidata.
 
 Wikidata is currently the sole data source, queried through one parameterized SPARQL scraper that runs per country. The scraper framework (rate limiting, retries, per-source isolation) is built to support national sources such as government gazettes, electoral commissions, and judiciary websites: these are open contribution opportunities, tracked as [`new-scraper` issues](https://github.com/PatrickAttankurugu/AfricaPEP/issues?q=is%3Aissue+is%3Aopen+label%3Anew-scraper).
 
@@ -270,11 +270,11 @@ python -c "from africapep.database.sync import sync_all; sync_all()"
 
 ### PostgreSQL Tables
 
-- `pep_profiles` — search index with pg_trgm and tsvector
-- `screening_log` — audit trail of all screening queries
-- `source_records` — synced from Neo4j
-- `change_log` — entity change history
-- `scheduler_log` — job execution history
+- `pep_profiles`: search index with pg_trgm and tsvector
+- `screening_log`: audit trail of all screening queries
+- `source_records`: synced from Neo4j
+- `change_log`: entity change history
+- `scheduler_log`: job execution history
 
 ## PEP Tier Classification (FATF Rec. 12)
 
@@ -295,24 +295,40 @@ python -c "from africapep.database.sync import sync_all; sync_all()"
    - Score >= 0.85 -> Auto-merge
    - Score 0.70-0.84 -> Flag for review
    - Score < 0.70 -> Separate entities
-4. **Merging:** All source records preserved. Name variants accumulated. Most restrictive PEP tier kept.
+4. **Identity guard:** two records with different Wikidata QIDs are never merged, however similar their names. This applies to the resolver, the Splink pass (such pairs go to review) and `scripts/dedup_neo4j.py` (such groups are skipped).
+5. **Merging:** All source records preserved. Name variants accumulated. Most restrictive PEP tier kept.
 
 ## Matching Quality
 
-Name matching is measured, not asserted. A QID-grounded evaluation harness (`scripts/eval_name_matching.py`) scores the real production rules against labeled pairs where ground truth comes from Wikidata QIDs, including deliberately hard cases: transliterations (Mohammed/Muhammad), diacritics, and different people who share a blocking bucket.
+Name matching is measured, not asserted. The harness (`scripts/eval_name_matching.py`) scores the production name scorer (`name_match_components`) on labelled pairs of real names.
 
-Current results on the 23-pair adversarial fixture:
+**The fixture.** `tests/fixtures/name_match_pairs.json` holds 401 pairs, of which **298 are scored** (172 match, 126 non-match). 275 were drawn from Wikidata labels and aliases of people who held office in 16 African countries (snapshot captured 16 December 2026, committed as `tests/fixtures/er_source_snapshot.json.gz`); the other 23 are the hand-labelled pairs from the first version of the fixture. Every generated pair records the rule that labelled it:
 
-| Rule | Precision | Recall | F1 |
-|------|-----------|--------|-----|
-| Screening (threshold 0.75, recall-first) | 0.71 | 1.00 | 0.83 |
-| High threshold 0.90, orthographic only | 0.91 | 0.83 | 0.87 |
-| High threshold 0.90, + phonetic | 0.92 | 1.00 | 0.96 |
-| Auto-merge gate (orthographic >= 0.85) | 0.92 | 1.00 | 0.96 |
+- `same_qid` (match): both names are attached to the same Wikidata item.
+- `distinct_qid` (non-match): the names belong to two different Wikidata items in the same country.
 
-Two design decisions fall straight out of these numbers: screening is deliberately recall-first (a compliance analyst reviews candidates; a missed PEP is worse than a false candidate), while merging is precision-first with corroboration required for phonetic-only matches (a false merge could flag an innocent person).
+Hard positives cover diacritics, honorifics, initials, name order, transliteration and dropped tokens. Hard negatives share a surname, share a given name, or have phonetically equal surnames; half of each negative group is the most name-similar candidates, so the set is deliberately adversarial. 103 pairs are kept in the file but set aside as uncertain and not scored: nicknames with no shared name evidence, initials-only aliases, identical names on two items, and pairs that may be one person entered twice in Wikidata (same birth year, or similar names with a birth year missing). The rules are in `scripts/build_eval_pairs.py`, which rebuilds the fixture deterministically from the snapshot.
 
-The fixture set is small and grows by contribution: if you know name variants from your country that should (or should not) match, adding labeled pairs to `tests/fixtures/name_match_pairs.json` is a five-minute contribution that directly hardens the matcher. Run the harness with `python scripts/eval_name_matching.py`.
+**Results** (measured 16 December 2026, n = 298 scored pairs: 172 match, 126 non-match):
+
+| Rule | Threshold | Precision | Recall | F1 |
+|------|-----------|-----------|--------|-----|
+| Screening, orthographic + phonetic (recall-first) | 0.75 | 0.675 | 0.895 | 0.770 |
+| Screening, orthographic only | 0.75 | 0.675 | 0.895 | 0.770 |
+| High threshold, orthographic only | 0.90 | 0.800 | 0.581 | 0.673 |
+| High threshold, orthographic + phonetic | 0.90 | 0.806 | 0.651 | 0.720 |
+| Name-only merge gate (orthographic) | 0.85 | 0.751 | 0.738 | 0.745 |
+| Phonetic alone | 0.90 | 0.882 | 0.523 | 0.657 |
+
+These numbers are lower than the ones published for the earlier 23-pair fixture (screening precision 0.71, recall 1.00; merge-gate precision 0.92). The larger set is harder and more realistic, and these are the figures that stand. What they show:
+
+- At the screening threshold, 154 of 172 true matches are surfaced, and 74 of 126 hard non-matches are also surfaced for analyst review. Different people with the same surname or given name are the main source of false candidates: the scorer keeps only 42% of shared-surname pairs and 27% of shared-given-name pairs apart.
+- Phonetic matching adds recall at the 0.90 threshold (0.581 to 0.651) and changes nothing at 0.75.
+- Name similarity alone is not a safe basis for merging records (precision 0.751). This is why the resolver never merges two different Wikidata QIDs, and requires a second signal (date of birth or position) before a name match can merge a record that has no QID.
+
+What the table does not measure: candidate retrieval (the pg_trgm pre-filter in `/screen`), matching against stored name variants, and the resolver's full decision with date of birth and position. Each row scores one name string against another.
+
+Contributions to the fixture are welcome: if you know name variants from your country that should or should not match, add them to `tests/fixtures/name_match_pairs_v1.json` with a note, then run `python scripts/build_eval_pairs.py` and `python scripts/eval_name_matching.py`.
 
 ## Project Structure
 
@@ -323,7 +339,7 @@ africapep/
 ├── pipeline/       # NLP normaliser, FATF classifier, entity resolver
 ├── scraper/        # BaseScraper + WikidataScraper (SPARQL-based)
 └── scheduler/      # APScheduler job definitions
-tests/              # 300+ tests covering scraper, pipeline, and API
+tests/              # 300+ tests covering scraper, pipeline, API and the matching evaluation
 docs/               # Design documents and plans
 ```
 
@@ -363,12 +379,12 @@ You do not need to write code to contribute: compliance professionals can valida
 
 ### Other ways to contribute
 
-- **Add supplementary data sources** — Government gazettes, electoral commissions, judiciary websites
-- **Improve NLP pipeline** — Better name normalisation, African naming conventions, relationship detection
-- **Add regional bodies** — AU Commission, ECOWAS, SADC, EAC officials
-- **Frontend** — Improve the Next.js screening UI, add data visualisations
-- **Documentation** — Improve docs, add tutorials, translate to French/Arabic/Portuguese
-- **Testing** — Add edge cases, performance tests, end-to-end tests
+- **Add supplementary data sources**: Government gazettes, electoral commissions, judiciary websites
+- **Improve NLP pipeline**: Better name normalisation, African naming conventions, relationship detection
+- **Add regional bodies**: AU Commission, ECOWAS, SADC, EAC officials
+- **Frontend**: Improve the Next.js screening UI, add data visualisations
+- **Documentation**: Improve docs, add tutorials, translate to French/Arabic/Portuguese
+- **Testing**: Add edge cases, performance tests, end-to-end tests
 
 ## Design Principles
 
@@ -381,15 +397,15 @@ You do not need to write code to contribute: compliance professionals can valida
 
 ## Community
 
-- [ROADMAP](ROADMAP.md) — Where the project is going
-- [GitHub Discussions](https://github.com/PatrickAttankurugu/AfricaPEP/discussions) — Ask questions, share ideas
-- [GitHub Issues](https://github.com/PatrickAttankurugu/AfricaPEP/issues) — Report bugs, request features
-- [CHANGELOG](CHANGELOG.md) — See what's new
-- [Security Policy](SECURITY.md) — Report vulnerabilities responsibly
+- [ROADMAP](ROADMAP.md): Where the project is going
+- [GitHub Discussions](https://github.com/PatrickAttankurugu/AfricaPEP/discussions): Ask questions, share ideas
+- [GitHub Issues](https://github.com/PatrickAttankurugu/AfricaPEP/issues): Report bugs, request features
+- [CHANGELOG](CHANGELOG.md): See what's new
+- [Security Policy](SECURITY.md): Report vulnerabilities responsibly
 
 ## Author
 
-**Patrick Attankurugu** — [LinkedIn](https://www.linkedin.com/in/patrick-ai-africa/) | [X/Twitter](https://x.com/patrickaiafrica) | [Email](mailto:patricka.azuma@gmail.com)
+**Patrick Attankurugu**: [LinkedIn](https://www.linkedin.com/in/patrick-ai-africa/) | [X/Twitter](https://x.com/patrickaiafrica) | [Email](mailto:patricka.azuma@gmail.com)
 
 ## License
 

@@ -67,7 +67,7 @@ class SourceResponse(BaseModel):
 
 
 class MatchExplanation(BaseModel):
-    """Explains why a match was returned — which scoring components contributed."""
+    """Explains why a match was returned: which scoring components contributed."""
     name_similarity: float = Field(description="Hybrid similarity score between query and matched name (0.0-1.0)")
     best_variant_score: float = Field(description="Highest score across all name variants (0.0-1.0)")
     method: str = Field(default="orthographic_phonetic_best", description="Scoring algorithm used")

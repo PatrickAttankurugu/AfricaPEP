@@ -1,6 +1,6 @@
 # Contributing to AfricaPEP
 
-Thank you for your interest in contributing to AfricaPEP — the open-source African PEP database for KYC/AML compliance.
+Thank you for your interest in contributing to AfricaPEP: the open-source African PEP database for KYC/AML compliance.
 
 ## Quick Links
 
@@ -73,7 +73,7 @@ git checkout -b feature/your-feature-name
 git checkout -b fix/your-bugfix-name
 ```
 
-> **One issue per branch/PR.** Keep each pull request focused on a single issue — don't bundle unrelated changes. This keeps reviews fast and prevents the same change from showing up in multiple PRs.
+> **One issue per branch/PR.** Keep each pull request focused on a single issue: don't bundle unrelated changes. This keeps reviews fast and prevents the same change from showing up in multiple PRs.
 
 ## How to Contribute
 
@@ -87,10 +87,10 @@ AfricaPEP pulls data from [Wikidata's SPARQL endpoint](https://query.wikidata.or
 
 Ways to improve data quality:
 
-- **Expand the SPARQL query** — Add fields like date of birth, party affiliation, or education
-- **Add supplementary data sources** — Government gazettes, electoral commissions, judiciary websites (create a new scraper inheriting from `BaseScraper`)
-- **Improve entity resolution** — Better deduplication scoring, handling of transliterated names
-- **Add regional bodies** — AU Commission, ECOWAS, SADC, EAC officials
+- **Expand the SPARQL query**: Add fields like date of birth, party affiliation, or education
+- **Add supplementary data sources**: Government gazettes, electoral commissions, judiciary websites (create a new scraper inheriting from `BaseScraper`)
+- **Improve entity resolution**: Better deduplication scoring, handling of transliterated names
+- **Add regional bodies**: AU Commission, ECOWAS, SADC, EAC officials
 
 Example: adding a new data source scraper:
 
@@ -112,7 +112,7 @@ class GovernmentGazetteScraper(BaseScraper):
 ### NLP Pipeline
 
 - Better name normalisation for African naming conventions (patronymics, clan names, Arabic transliterations)
-- Improved FATF tier classification — add country-specific political titles
+- Improved FATF tier classification: add country-specific political titles
 - Date format parsing for various conventions used across Africa
 
 ### API & Backend
@@ -194,11 +194,11 @@ refactor: simplify fuzzy matching pipeline
 
 When writing scrapers:
 
-- **Respect robots.txt** — check and obey directives
-- **Rate limit** — minimum 2 seconds between requests
-- **User-Agent** — identify as AfricaPEP
-- **Public data only** — only scrape publicly available data
-- **No auth bypass** — never circumvent login walls or CAPTCHAs
+- **Respect robots.txt**: check and obey directives
+- **Rate limit**: minimum 2 seconds between requests
+- **User-Agent**: identify as AfricaPEP
+- **Public data only**: only scrape publicly available data
+- **No auth bypass**: never circumvent login walls or CAPTCHAs
 
 ## Code of Conduct
 

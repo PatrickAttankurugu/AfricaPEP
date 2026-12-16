@@ -327,7 +327,7 @@ class EntityResolver:
 
     def _compute_score(self, record: NormalisedRecord, existing: ResolvedEntity) -> float:
         """Compute composite similarity score between record and existing entity."""
-        # 1. Name similarity (weight: 0.5) — hybrid Levenshtein + Jaro-Winkler
+        # 1. Name similarity (weight: 0.5): hybrid Levenshtein + Jaro-Winkler
         name_scores = []
         for variant in [record.full_name] + record.name_variants:
             for existing_variant in [existing.full_name] + existing.name_variants:

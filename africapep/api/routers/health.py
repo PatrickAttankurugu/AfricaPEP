@@ -1,4 +1,4 @@
-"""GET /health — system health check."""
+"""GET /health: system health check."""
 import asyncio
 
 from fastapi import APIRouter

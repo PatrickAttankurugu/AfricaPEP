@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     # CORS
     cors_origins: str = ""
 
-    # Request size limit (bytes) — default 1MB
+    # Request size limit (bytes): default 1MB
     max_request_size: int = 1_048_576
 
     # GDPR: hash query names in screening_log
