@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError, InterfaceError
 from africapep.pipeline.dob import MISMATCH, compare_dob, dob_rank
-from africapep.pipeline.scoring import name_match_components
+from africapep.pipeline.scoring import screening_components
 import structlog
 
 from africapep.api.schemas import (
@@ -185,19 +185,20 @@ def _find_matches(query_name: str, country: str = None,
     sql += " ORDER BY alias_hit DESC, trgm_score DESC LIMIT 50"
 
     matches = []
+    coverage: dict[str, float] = {}
 
     with get_db() as db:
         result = db.execute(text(sql), params)
         rows = result.fetchall()
 
         for row in rows:
-            # Re-rank recall-first: best of orthographic (Levenshtein /
-            # Jaro-Winkler) and phonetic, so transliteration/spelling variants
-            # in the candidate set surface for review. NOTE: the pg_trgm
-            # pre-filter above still gates which rows reach this re-rank; a
-            # purely phonetic match with low trigram overlap may never appear
-            # here -- widening candidate retrieval (phonetic index) is deferred.
-            best_components = name_match_components(query_name, row.full_name)
+            # Re-rank recall-first: best of a token-aligned score and a
+            # phonetic score, so transliteration and spelling variants in the
+            # candidate set surface for review. NOTE: the pg_trgm pre-filter
+            # above still gates which rows reach this re-rank; a purely
+            # phonetic match with low trigram overlap may never appear here.
+            # Widening candidate retrieval (phonetic index) is deferred.
+            best_components = screening_components(query_name, row.full_name)
             primary_score = best_components.best
             best_score = primary_score
             matched_variant = None
@@ -207,8 +208,8 @@ def _find_matches(query_name: str, country: str = None,
             if row.name_variants:
                 for variant in row.name_variants:
                     aliases.append(variant)
-                    components = name_match_components(query_name, variant)
-                    if components.best > best_score:
+                    components = screening_components(query_name, variant)
+                    if (components.best, components.coverage) > (best_score, best_components.coverage):
                         best_score = components.best
                         best_components = components
                         matched_variant = variant
@@ -241,9 +242,9 @@ def _find_matches(query_name: str, country: str = None,
             explanation = MatchExplanation(
                 name_similarity=round(primary_score, 4),
                 best_variant_score=round(best_score, 4),
-                method="orthographic_phonetic_best",
+                method="token_aligned_phonetic_best",
                 matched_variant=matched_variant,
-                orthographic=round(best_components.orthographic, 4),
+                orthographic=round(best_components.token, 4),
                 phonetic=round(best_components.phonetic, 4),
                 dob_match=dob_match,
             )
@@ -252,6 +253,7 @@ def _find_matches(query_name: str, country: str = None,
             first_seen = row.first_seen.isoformat() if hasattr(row, 'first_seen') and row.first_seen else None
             last_seen = row.last_seen.isoformat() if hasattr(row, 'last_seen') and row.last_seen else None
 
+            coverage[str(row.neo4j_id or row.id)] = best_components.coverage
             matches.append(MatchResult(
                 pep_id=str(row.neo4j_id or row.id),
                 matched_name=row.full_name,
@@ -272,8 +274,10 @@ def _find_matches(query_name: str, country: str = None,
                 explanation=explanation,
             ))
 
-    # Date-of-birth agreement first (when a DOB was supplied), then score.
-    matches.sort(key=lambda m: (dob_rank(m.explanation.dob_match), -m.match_score))
+    # Date-of-birth agreement first (when a DOB was supplied), then score,
+    # then how much of the stored name the query accounts for.
+    matches.sort(key=lambda m: (dob_rank(m.explanation.dob_match), -m.match_score,
+                                -coverage.get(m.pep_id, 0.0)))
     return matches[:20]
 
 

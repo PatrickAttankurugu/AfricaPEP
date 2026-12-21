@@ -8,7 +8,8 @@ floors (screening recall 0.95, merge precision 0.85) did not hold on the larger
 set and were lowered to the measured values, not kept as aspirations.
 
 Measured on 298 scored pairs (172 match, 126 non-match):
-  screening best >= 0.75      P=0.675 R=0.895
+  screening rule >= 0.75      P=0.805 R=0.913   (token-aligned, 21 Dec 2026)
+  previous rule  >= 0.75      P=0.675 R=0.895   (whole-string, resolver scores)
   high threshold 0.90, ortho  R=0.581;  + phonetic R=0.651
   merge gate ortho >= 0.85    P=0.751
 """
@@ -62,6 +63,18 @@ def test_phonetic_alone_is_not_safe_to_merge(results):
     # Documents WHY resolution requires corroboration: phonetic alone produces
     # at least one false merge on the labeled set.
     assert results["merge_phonetic_alone"].fp >= 1
+
+
+def test_screening_rule_floors(results):
+    # The rule the API runs. Measured P=0.805 R=0.913.
+    assert results["screening_rule"].precision >= 0.79
+    assert results["screening_rule"].recall >= 0.89
+
+
+def test_screening_rule_beats_the_previous_rule(results):
+    new, old = results["screening_rule"], results["screening_best"]
+    assert new.precision > old.precision
+    assert new.recall >= old.recall
 
 
 def test_screening_precision_floor(results):

@@ -9,25 +9,20 @@
 [![PEPs](https://img.shields.io/badge/PEP%20profiles-48%2C000%2B-8A2BE2.svg)](#data-source)
 [![Contributing](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
-A production-grade, open-source PEP (Politically Exposed Persons) database covering **all 54 African Union member states**. Built for KYC/AML compliance teams who need reliable PEP screening without expensive third-party data subscriptions.
+An open-source PEP (Politically Exposed Persons) database covering **all 54 African countries** (the African member states of the United Nations). Built for KYC/AML compliance teams who need reliable PEP screening without expensive third-party data subscriptions.
 
-**Live demo:** [africapep-frontend.vercel.app](https://africapep-frontend.vercel.app) |**Frontend repo:** [africapep-frontend](https://github.com/PatrickAttankurugu/africapep-frontend)
+**Live demo:** [pep.patrickattankurugu.com](https://pep.patrickattankurugu.com) | **API:** `https://api-pep.102-37-18-200.sslip.io/api/v1` ([health](https://api-pep.102-37-18-200.sslip.io/health)) | **Case study:** [patrickattankurugu.com/projects/africapep](https://patrickattankurugu.com/projects/africapep) | **Frontend repo:** [africapep-frontend](https://github.com/PatrickAttankurugu/africapep-frontend)
 
-> **Service address change (October 2026).** The `patrickaiafrica.com` domain has lapsed, so `pep.patrickaiafrica.com` and `api-pep.patrickaiafrica.com` no longer resolve. The service itself is running and the data is unchanged. Please use these temporary addresses:
->
-> - Web UI: https://africapep-frontend.vercel.app
-> - API base: `https://api-pep.102-37-18-200.sslip.io/api/v1` (health check: `/health`)
->
-> Endpoints, request formats and responses are the same; only the host changes. Treat the old hostnames as untrusted from now on, because a lapsed domain can be registered by anyone. Permanent addresses will be announced here and in [docs/API.md](docs/API.md).
+> **Old addresses.** `pep.patrickaiafrica.com` and `api-pep.patrickaiafrica.com` stopped resolving in October 2026 when that domain lapsed. Treat them as untrusted, because a lapsed domain can be registered by anyone. The web UI has moved to `pep.patrickattankurugu.com`; the API is served at the address above until it gets a permanent name.
 
 ## Why AfricaPEP?
 
 - **48,000+ verified PEP profiles**: Sourced from Wikidata's community-maintained, referenced database
-- **Complete African coverage**: All 54 AU member states
+- **Complete African coverage**: All 54 African countries
 - **Free and open source**: No licensing fees, no API quotas, no vendor lock-in
 - **Graph-powered**: Neo4j captures PEP relationships, family ties, and political networks
 - **Fuzzy matching**: pg_trgm + rapidfuzz catches name variations, transliterations, and misspellings
-- **FATF-compliant**: Tier 1/2/3 classification per FATF Recommendation 12
+- **Risk tiers**: Tier 1/2/3 classification informed by FATF Recommendation 12 and its PEP guidance. FATF does not define tiers; the tier boundaries are this project's
 - **Full audit trail**: Every screening logged, every data point traceable to its source
 
 ## Data Source
@@ -300,7 +295,7 @@ python -c "from africapep.database.sync import sync_all; sync_all()"
 
 ## Matching Quality
 
-Name matching is measured, not asserted. The harness (`scripts/eval_name_matching.py`) scores the production name scorer (`name_match_components`) on labelled pairs of real names.
+Name matching is measured, not asserted. The harness (`scripts/eval_name_matching.py`) scores the production name scorers on labelled pairs of real names: `screening_components`, which `/screen` runs, and `name_match_components`, which entity resolution runs.
 
 **The fixture.** `tests/fixtures/name_match_pairs.json` holds 401 pairs, of which **298 are scored** (172 match, 126 non-match). 275 were drawn from Wikidata labels and aliases of people who held office in 16 African countries (snapshot captured 16 December 2026, committed as `tests/fixtures/er_source_snapshot.json.gz`); the other 23 are the hand-labelled pairs from the first version of the fixture. Every generated pair records the rule that labelled it:
 
@@ -309,21 +304,26 @@ Name matching is measured, not asserted. The harness (`scripts/eval_name_matchin
 
 Hard positives cover diacritics, honorifics, initials, name order, transliteration and dropped tokens. Hard negatives share a surname, share a given name, or have phonetically equal surnames; half of each negative group is the most name-similar candidates, so the set is deliberately adversarial. 103 pairs are kept in the file but set aside as uncertain and not scored: nicknames with no shared name evidence, initials-only aliases, identical names on two items, and pairs that may be one person entered twice in Wikidata (same birth year, or similar names with a birth year missing). The rules are in `scripts/build_eval_pairs.py`, which rebuilds the fixture deterministically from the snapshot.
 
-**Results** (measured 16 December 2026, n = 298 scored pairs: 172 match, 126 non-match):
+**Results** (n = 298 scored pairs: 172 match, 126 non-match). The screening rows were measured on 21 December 2026, the others on 16 December 2026:
 
 | Rule | Threshold | Precision | Recall | F1 |
 |------|-----------|-----------|--------|-----|
-| Screening, orthographic + phonetic (recall-first) | 0.75 | 0.675 | 0.895 | 0.770 |
-| Screening, orthographic only | 0.75 | 0.675 | 0.895 | 0.770 |
+| Screening, token-aligned + phonetic (the rule `/screen` runs) | 0.75 | 0.805 | 0.913 | 0.856 |
+| Screening, token-aligned + phonetic | 0.90 | 0.907 | 0.849 | 0.877 |
+| Previous screening rule, whole-string orthographic + phonetic | 0.75 | 0.675 | 0.895 | 0.770 |
 | High threshold, orthographic only | 0.90 | 0.800 | 0.581 | 0.673 |
 | High threshold, orthographic + phonetic | 0.90 | 0.806 | 0.651 | 0.720 |
 | Name-only merge gate (orthographic) | 0.85 | 0.751 | 0.738 | 0.745 |
 | Phonetic alone | 0.90 | 0.882 | 0.523 | 0.657 |
 
-These numbers are lower than the ones published for the earlier 23-pair fixture (screening precision 0.71, recall 1.00; merge-gate precision 0.92). The larger set is harder and more realistic, and these are the figures that stand. What they show:
+**Why the screening rule changed (21 December 2026).** The previous rule took the better of whole-string Jaro-Winkler and token-sort ratio. Jaro-Winkler rewards a long common prefix, so a shared first name carried the score: "John Mahama" scored 0.95 against "John Marnham", and the live demo ranked nineteen other Johns above "Aliu Mahama". The screening rule now aligns each token of the shorter name with its best token in the longer one (Jaro-Winkler and edit distance per token, an initial matching any token it begins) and averages the mean and the minimum aligned similarity, so one wrong surname pulls the score down. Extra tokens on the longer side do not, which keeps screening recall-first. Entity resolution still uses the previous scores, so the merge rows are unchanged.
 
-- At the screening threshold, 154 of 172 true matches are surfaced, and 74 of 126 hard non-matches are also surfaced for analyst review. Different people with the same surname or given name are the main source of false candidates: the scorer keeps only 42% of shared-surname pairs and 27% of shared-given-name pairs apart.
-- Phonetic matching adds recall at the 0.90 threshold (0.581 to 0.651) and changes nothing at 0.75.
+Read these figures with two cautions. The new scorer was designed after looking at this fixture, so the screening rows are not a held-out measurement. And one category got worse: "mixed variation" matches (several changes at once) fall from 12 of 20 to 7 of 20 at 0.75.
+
+The numbers for the earlier 23-pair fixture (screening precision 0.71, recall 1.00; merge-gate precision 0.92) were higher. The larger set is harder and more realistic, and these are the figures that stand. What they show:
+
+- At the screening threshold, 157 of 172 true matches are surfaced, and 38 of 126 hard non-matches are also surfaced for analyst review (74 under the previous rule). Different people with the same surname or given name are still the main source of false candidates: the rule keeps 65% of shared-surname pairs and 60% of shared-given-name pairs apart.
+- Phonetic matching adds recall at the 0.90 threshold (0.581 to 0.651 under the previous rule).
 - Name similarity alone is not a safe basis for merging records (precision 0.751). This is why the resolver never merges two different Wikidata QIDs, and requires a second signal (date of birth or position) before a name match can merge a record that has no QID.
 
 What the table does not measure: candidate retrieval (the pg_trgm pre-filter in `/screen`), matching against stored name variants, and the resolver's full decision with date of birth and position. Each row scores one name string against another.

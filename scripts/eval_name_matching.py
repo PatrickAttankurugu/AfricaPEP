@@ -34,7 +34,7 @@ from dataclasses import dataclass
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from africapep.pipeline.scoring import name_match_components  # noqa: E402
+from africapep.pipeline.scoring import name_match_components, screening_components  # noqa: E402
 
 # Thresholds mirrored from the resolver so the harness measures the real rules.
 MERGE_THRESHOLD = 0.85
@@ -88,9 +88,16 @@ def evaluate(pairs: list[Pair]) -> dict:
     ortho = lambda a, b: name_match_components(a, b).orthographic  # noqa: E731
     phon = lambda a, b: name_match_components(a, b).phonetic  # noqa: E731
     best = lambda a, b: name_match_components(a, b).best  # noqa: E731
+    screen = lambda a, b: screening_components(a, b).best  # noqa: E731
 
     return {
-        # Screening: recall-first. Baseline vs orthographic+phonetic.
+        # The screening rule the API runs: token-aligned + phonetic.
+        "screening_rule": _metrics(
+            pairs, lambda a, b: screen(a, b) >= SCREENING_THRESHOLD),
+        "screening_rule_high": _metrics(
+            pairs, lambda a, b: screen(a, b) >= HIGH_THRESHOLD),
+        # The previous screening rule (whole-string orthographic + phonetic),
+        # kept for comparison. Entity resolution still uses these scores.
         "screening_orthographic": _metrics(
             pairs, lambda a, b: ortho(a, b) >= SCREENING_THRESHOLD),
         "screening_best": _metrics(
@@ -141,14 +148,14 @@ def builtin_pairs() -> list[Pair]:
 
 
 def category_recall(pairs: list[Pair], threshold: float = SCREENING_THRESHOLD) -> dict:
-    """Per-category accuracy of the screening rule (best score >= threshold).
+    """Per-category accuracy of the screening rule (screening score >= threshold).
 
     For match categories this is recall; for non-match categories it is the
     share correctly kept apart (1 - false positive rate).
     """
     out: dict[tuple[str, bool], tuple[int, int]] = {}
     for p in pairs:
-        pred = name_match_components(p.a, p.b).best >= threshold
+        pred = screening_components(p.a, p.b).best >= threshold
         key = (p.category, p.same)
         ok, n = out.get(key, (0, 0))
         out[key] = (ok + (pred == p.same), n + 1)
@@ -174,7 +181,12 @@ def main() -> None:
     print(f"Evaluating {len(pairs)} pairs ({pos} same, {len(pairs) - pos} different)\n")
 
     res = evaluate(pairs)
-    print("Screening (recall-first, threshold {:.2f}):".format(SCREENING_THRESHOLD))
+    print("Screening rule (recall-first, token-aligned + phonetic):")
+    _print_metrics(f"threshold {SCREENING_THRESHOLD:.2f}", res["screening_rule"])
+    _print_metrics(f"threshold {HIGH_THRESHOLD:.2f}", res["screening_rule_high"])
+
+    print("\nPrevious screening rule, threshold {:.2f} (still the resolver's scores):"
+          .format(SCREENING_THRESHOLD))
     _print_metrics("orthographic only", res["screening_orthographic"])
     _print_metrics("orthographic+phonetic", res["screening_best"])
 
@@ -196,8 +208,8 @@ def main() -> None:
             kind = "match" if same else "non-match"
             print(f"  {cat:24} {kind:9} {ok:3d}/{n:<3d} ({ok / n:.2f})")
 
-    print("\nPR curve (orthographic+phonetic best):")
-    for t, p, r in _pr_curve(pairs, lambda a, b: name_match_components(a, b).best):
+    print("\nPR curve (screening rule):")
+    for t, p, r in _pr_curve(pairs, lambda a, b: screening_components(a, b).best):
         print(f"  t={t:.2f}  P={p:.3f}  R={r:.3f}")
 
 

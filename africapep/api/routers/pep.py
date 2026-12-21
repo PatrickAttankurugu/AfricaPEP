@@ -105,7 +105,11 @@ async def _load_profile(pep_id: str) -> PepProfileResponse:
     # replace; None then failed response validation with a 500.
     pep_tier = person.get("pep_tier") or 2
 
+    # A current office makes a person active whatever the stored flag says:
+    # the flag comes from one scrape run, positions accumulate across runs.
     is_active = person.get("is_active_pep")
+    if any(p.is_current for p in positions):
+        is_active = True
     return PepProfileResponse(
         id=person.get("id") or pep_id,
         full_name=person.get("full_name") or "",

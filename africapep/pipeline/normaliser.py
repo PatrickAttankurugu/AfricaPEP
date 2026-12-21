@@ -424,7 +424,31 @@ def normalise_institution(raw: str) -> str:
     if not raw:
         return ""
     key = raw.strip().lower()
-    return INSTITUTION_NORMALISATION.get(key, raw.strip().title())
+    return INSTITUTION_NORMALISATION.get(key, _title_case(raw.strip()))
+
+
+_MINOR_WORDS = {"of", "the", "and", "for", "in", "on", "at", "to", "de", "du", "des", "la", "le", "et"}
+
+
+def _title_case(text: str) -> str:
+    """Title-case an institution name the way it is printed.
+
+    str.title() capitalises after every non-letter, which writes "4Th" and
+    "Côte D'Ivoire". Here each word keeps an existing capital (acronyms such
+    as ECOWAS stay whole), a word starting with a digit is left as it is, and
+    short joining words stay lower case except at the start.
+    """
+    words = text.split()
+    out = []
+    for i, word in enumerate(words):
+        lower = word.lower()
+        if word[:1].isdigit() or (word.isupper() and len(word) > 1):
+            out.append(word if word.isupper() else lower)
+        elif i > 0 and lower in _MINOR_WORDS:
+            out.append(lower)
+        else:
+            out.append(word[:1].upper() + word[1:])
+    return " ".join(out)
 
 
 def determine_branch(title: str, institution: str = "") -> str:

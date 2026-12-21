@@ -22,7 +22,7 @@ class TestScreenExplanation:
         explanation = resp.json()["matches"][0]["explanation"]
         assert explanation["orthographic"] == 1.0
         assert explanation["phonetic"] == 1.0
-        assert explanation["method"] == "orthographic_phonetic_best"
+        assert explanation["method"] == "token_aligned_phonetic_best"
         assert explanation["dob_match"] is None
 
     def test_alias_arm_is_part_of_candidate_retrieval(self, api):
