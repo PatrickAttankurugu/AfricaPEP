@@ -100,9 +100,11 @@ class TestFindMatchesVariants:
 
     @patch("africapep.api.routers.screen.get_db")
     def test_variant_match_raises_score(self, mock_get_db):
-        # The primary name is different, but a variant matches well
+        # The primary name accounts for only part of the query; a variant
+        # accounts for all of it. ("A.B. Tinubu" no longer works here: its
+        # initials align with "Bola Ahmed", so it is itself a full match.)
         row = sample_pep_row(
-            full_name="A.B. Tinubu",
+            full_name="Tinubu",
             name_variants=["Bola Ahmed Tinubu"],
             trgm_score=0.30,
         )

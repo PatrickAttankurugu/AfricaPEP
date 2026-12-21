@@ -482,17 +482,21 @@ class WikidataScraper(BaseScraper):
         if not name or name.startswith("Q") or not position:
             return None
 
-        # Deduplicate by name+position (shared across all branches)
-        key = (name.lower(), position.lower())
+        start_date = _parse_date(binding.get("start", {}).get("value"))
+        end_date = _parse_date(binding.get("end", {}).get("value"))
+
+        # Deduplicate one term pulled in by more than one branch. The term's
+        # dates are part of the key: keyed on name and office alone, a person
+        # re-elected to an office they held before kept only whichever term
+        # the endpoint returned first, and often lost the current one. The
+        # resolver folds repeat terms of one office, current term first.
+        key = (name.lower(), position.lower(), start_date, end_date)
         if key in seen:
             return None
         seen.add(key)
 
         person_uri = binding.get("person", {}).get("value", "")
         wikidata_qid = _qid_from_uri(person_uri)
-
-        start_date = _parse_date(binding.get("start", {}).get("value"))
-        end_date = _parse_date(binding.get("end", {}).get("value"))
         date_of_birth = _parse_date(binding.get("dob", {}).get("value"))
         date_of_death = _parse_date(binding.get("dod", {}).get("value"))
         party = binding.get("partyLabel", {}).get("value", "")

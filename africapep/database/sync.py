@@ -82,6 +82,11 @@ def sync_all():
                     unique_positions.append(p)
             positions = unique_positions
 
+            # The stored flag comes from the latest scrape run alone, while
+            # HELD_POSITION relationships accumulate across runs. A person who
+            # holds a current office is active whatever that run concluded.
+            is_active = bool(is_active) or bool(positions)
+
             now = datetime.now(timezone.utc).isoformat()
             db.execute(text("""
                 INSERT INTO pep_profiles

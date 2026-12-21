@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A second term of the same office no longer disappears. The Wikidata scraper deduplicated rows on name and office title alone, so a person re-elected to an office they held before kept whichever term the endpoint returned first. John Mahama, President of Ghana again since 7 January 2025, was stored with only his 2012-2017 term and shown as inactive. The term's dates are now part of the key, and the resolver folds repeat terms with the current one first
+- A person who holds a current office is active in search, screening and profiles, whatever the latest scrape run's flag says (the flag came from one run; positions accumulate across runs)
+- Institution names keep ordinals lower case ("4th Parliament", not "4Th Parliament") and short joining words lower case
+- Screening no longer lets a shared first name carry the score. "John Mahama" scored 0.95 against "John Marnham" under whole-string Jaro-Winkler; the new token-aligned screening score is 0.79 for that pair. On the 298-pair fixture at 0.75, precision rises from 0.675 to 0.805 and recall from 0.895 to 0.913; "mixed variation" matches fall from 12 to 7 of 20. Entity resolution scores are unchanged
+
 ### Added
 - Date-of-birth matching in screening: pass `date_of_birth` (`YYYY` or `YYYY-MM-DD`) to `/screen` or a batch entry, and each match reports `explanation.dob_match` (`exact`, `year`, `mismatch`, `unknown`). Exact matches sort first; scores are unchanged; mismatches are kept unless `exclude_dob_mismatch` is set
 - `GET /api/v1/coverage`: per-country profile counts by tier, date-of-birth completeness, freshness, last scrape status and data-quality flags
